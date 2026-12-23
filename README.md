@@ -53,11 +53,19 @@ go build -o ggez.exe ./cmd/ggez
 .\ggez.exe socd set on --pairs a:d
 .\ggez.exe slot 1
 
-# Onboard flash profile inspection & factory backups (100% read-only, STM32 CRC-32 verified)
+# Onboard flash profile inspection, backups & verified persistence (STM32 CRC-32 verified)
 .\ggez.exe profile list
 .\ggez.exe profile show 1 --oled
 .\ggez.exe profile backup all
-.\ggez.exe profile inspect backups\slot-1-config-1-*.bin --oled
+.\ggez.exe profile save 5 --name "FPS" --act 0.4 --keys wasd --rt on --sens 0.2 --socd on --pairs a:d --prot-ms 500 --prot-dist 20
+.\ggez.exe profile restore 5 backups\slot-5-config-5-*.bin
+
+# 3-layer key remapping (RAM-only via 0x36/0xB6; persist with `profile save` or F4 Profiles)
+.\ggez.exe remap list --layer normal
+.\ggez.exe remap list --layer fn
+.\ggez.exe remap set caps esc
+.\ggez.exe remap set caps ctrl+a
+.\ggez.exe remap reset caps
 ```
 
 ## Roadmap
@@ -66,7 +74,7 @@ go build -o ggez.exe ./cmd/ggez
 - [x] **Phase 2:** Volatile 128×40 OLED Smart Display (`1F 81` / `1F 82`), built-in 5×7 pixel font, PNG/JPEG/GIF dithering, 1 Hz live clock, live Actuation/RT/SOCD Status HUD, and 64×10 Braille preview
 - [x] **Phase 3:** OmniPoint 3.0 per-key actuation (`0.1–4.0 mm`), dual actuation, Rapid Trigger & sensitivity, Rapid Tap / SOCD, onboard slot switching (`0xB2`), and interactive keymap TUI tab (RAM-only)
 - [x] **Phase 4:** Read-only onboard flash profile reader (`83 01`), STM32 CRC-32 verifier, full field & stored-OLED decoder, `.bin` backup utility, and **`F4 Profiles`** TUI tab
-- [ ] **Phase 5:** 3-layer key remapping, Protection Mode, and verified read-modify-write flash persistence
+- [x] **Phase 5:** 3-layer key remapping (`0x36`/`0xB6`/`0x3C`/`0x35`), Protection Mode, persistent OLED (`0x38 0x83`), **`F5 Remap`** TUI tab, and verified read-modify-write flash persistence (`0x02`/`0x03`/`0xB1` + auto-backup + byte-exact read-back verification)
 - [ ] **Phase 6:** Declarative profile files (`apply`/`export`) & `0xFFC1` event listener
 
 ## Protocol Attribution

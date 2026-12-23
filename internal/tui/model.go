@@ -24,6 +24,7 @@ const (
 	tabOLED
 	tabActuation
 	tabProfiles
+	tabRemap
 	tabCount
 )
 
@@ -136,8 +137,11 @@ type Model struct {
 	// Actuation tab state
 	act actState
 
-	// Profiles tab state (read-only flash inspector & backup)
+	// Profiles tab state (flash inspector, backup & verified write)
 	profiles profilesState
+
+	// Remap tab state (3-layer key remapping)
+	remap remapState
 
 	statusLine string
 	errLine    string
@@ -164,7 +168,8 @@ func New(kb *apex.Keyboard, st apex.Status) Model {
 		oledClockTime: time.Now(),
 		act:           newActState(),
 		profiles:      newProfilesState(),
-		statusLine:    "Connected (onboard settings untouched) — press Tab / F1-F4 to switch views",
+		remap:         newRemapState(),
+		statusLine:    "Connected (onboard settings untouched) — press Tab / F1-F5 to switch views",
 	}
 }
 
@@ -305,6 +310,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case profileSavedMsg:
+		m.profiles.saving = false
+		if msg.err != nil {
+			m.errLine = fmt.Sprintf("Flash save failed: %v", msg.err)
+			if msg.backupPath != "" {
+				m.statusLine = fmt.Sprintf("Pre-write backup preserved at %s", msg.backupPath)
+			}
+			return m, nil
+		}
+		m.errLine = ""
+		m.profiles.slots[msg.slot] = msg.prof
+		m.statusLine = fmt.Sprintf("Flashed & verified Slot %d (CRC 0x%08X OK; backup %s)",
+			msg.slot+1, msg.prof.StoredCRC, msg.backupPath)
+		return m, nil
+
+	case remapLoadedMsg:
+		return m.handleRemapLoaded(msg)
+
+	case remapAppliedMsg:
+		if msg.err != nil {
+			m.errLine = fmt.Sprintf("Remap write failed: %v", msg.err)
+			return m, nil
+		}
+		m.errLine = ""
+		m.statusLine = msg.desc
+		return m, nil
+
 	case flushTickMsg:
 		m.tickQueued = false
 		if m.rgbDirty && !m.rgbSending {
@@ -349,9 +381,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
-		// Handle inline text input when editing OLED custom text.
+		// Handle inline text inputs before global hotkeys.
 		if m.tab == tabOLED && m.oledEditing {
 			return m.handleOLEDTextInput(msg)
+		}
+		if m.tab == tabRemap && m.remap.editing {
+			return m.handleRemapInput(msg)
+		}
+		if m.tab == tabProfiles && m.profiles.confirmSave {
+			return m.updateProfilesKey(msg)
 		}
 
 		// Global keys (outside text edit mode).
@@ -364,6 +402,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.tab == tabProfiles && !m.profiles.loaded && !m.profiles.loading && m.kb != nil {
 				return m.startReadAllProfiles()
 			}
+			if m.tab == tabRemap && !m.remap.loaded[m.remap.layer] && !m.remap.loading && m.kb != nil {
+				return m.startReadRemapLayer(m.remap.layer)
+			}
 			return m, nil
 		case "shift+tab":
 			m.act.mapMode = false
@@ -374,6 +415,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.tab == tabProfiles && !m.profiles.loaded && !m.profiles.loading && m.kb != nil {
 				return m.startReadAllProfiles()
+			}
+			if m.tab == tabRemap && !m.remap.loaded[m.remap.layer] && !m.remap.loading && m.kb != nil {
+				return m.startReadRemapLayer(m.remap.layer)
 			}
 			return m, nil
 		case "f1":
@@ -394,6 +438,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.startReadAllProfiles()
 			}
 			return m, nil
+		case "f5":
+			m.act.mapMode = false
+			m.tab = tabRemap
+			if !m.remap.loaded[m.remap.layer] && !m.remap.loading && m.kb != nil {
+				return m.startReadRemapLayer(m.remap.layer)
+			}
+			return m, nil
 		}
 
 		switch m.tab {
@@ -405,6 +456,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateActuationKey(msg)
 		case tabProfiles:
 			return m.updateProfilesKey(msg)
+		case tabRemap:
+			return m.updateRemapKey(msg)
 		}
 	}
 
@@ -811,21 +864,24 @@ func (m Model) View() string {
 		styleMeta.Render(fmt.Sprintf("1038:1642  •  FW %s  •  %s  •  %s", fw, layout, region))
 	b.WriteString(header + "\n")
 
-	rgbTab := styleTabInactive.Render("F1 RGB Direct")
-	oledTab := styleTabInactive.Render("F2 OLED Live")
+	rgbTab := styleTabInactive.Render("F1 RGB")
+	oledTab := styleTabInactive.Render("F2 OLED")
 	actTab := styleTabInactive.Render("F3 Actuation")
 	profTab := styleTabInactive.Render("F4 Profiles")
+	remapTab := styleTabInactive.Render("F5 Remap")
 	switch m.tab {
 	case tabRGB:
-		rgbTab = styleTabActive.Render("F1 RGB Direct")
+		rgbTab = styleTabActive.Render("F1 RGB")
 	case tabOLED:
-		oledTab = styleTabActive.Render("F2 OLED Live")
+		oledTab = styleTabActive.Render("F2 OLED")
 	case tabActuation:
 		actTab = styleTabActive.Render("F3 Actuation")
 	case tabProfiles:
 		profTab = styleTabActive.Render("F4 Profiles")
+	case tabRemap:
+		remapTab = styleTabActive.Render("F5 Remap")
 	}
-	tabs := strings.Join([]string{rgbTab, oledTab, actTab, profTab}, " ")
+	tabs := strings.Join([]string{rgbTab, oledTab, actTab, profTab, remapTab}, " ")
 	b.WriteString(tabs + "\n\n")
 
 	switch m.tab {
@@ -837,6 +893,8 @@ func (m Model) View() string {
 		m.renderActuationTab(&b)
 	case tabProfiles:
 		m.renderProfilesTab(&b)
+	case tabRemap:
+		m.renderRemapTab(&b)
 	}
 
 	if m.errLine != "" {
@@ -851,7 +909,7 @@ func (m Model) View() string {
 	switch m.tab {
 	case tabRGB:
 		help = styleDim.Render(
-			"  Tab/F1-F4 switch  •  ↑/↓ select  •  ←/→ ±5  •  [/] ±1  •  1-7/0 presets  •  r restore RGB  •  q quit",
+			"  Tab/F1-F5 switch  •  ↑/↓ select  •  ←/→ ±5  •  [/] ±1  •  1-7/0 presets  •  r restore RGB  •  q quit",
 		)
 	case tabOLED:
 		if m.oledEditing {
@@ -860,7 +918,7 @@ func (m Model) View() string {
 			)
 		} else {
 			help = styleDim.Render(
-				"  Tab/F1-F4 switch  •  1-6/←→ modes  •  e edit text  •  s scale  •  i invert  •  r restore OLED  •  q quit",
+				"  Tab/F1-F5 switch  •  1-6/←→ modes  •  e edit text  •  s scale  •  i invert  •  r restore OLED  •  q quit",
 			)
 		}
 	case tabActuation:
@@ -870,13 +928,23 @@ func (m Model) View() string {
 			)
 		} else {
 			help = styleDim.Render(
-				"  Tab/F1-F4 switch  •  ↑/↓ select  •  ←/→ adjust  •  m pick keys  •  o show OLED HUD  •  1-4 depth  •  q quit",
+				"  Tab/F1-F5 switch  •  ↑/↓ select  •  ←/→ adjust  •  m pick keys  •  o show OLED HUD  •  1-4 depth  •  q quit",
 			)
 		}
 	case tabProfiles:
 		help = styleDim.Render(
-			"  Tab/F1-F4 switch  •  ↑/↓/1-5 select slot  •  Enter adopt+load  •  b backup slot  •  B backup all  •  r refresh  •  q quit",
+			"  Tab/F1-F5  •  ↑/↓/1-5 slot  •  Enter adopt  •  s flash save (S=+OLED)  •  b/B backup  •  r refresh  •  q quit",
 		)
+	case tabRemap:
+		if m.remap.editing {
+			help = styleDim.Render(
+				"  Type <key>=<target> (e.g. caps=esc, caps=ctrl+a, w=media:play)  •  Enter apply  •  Esc cancel",
+			)
+		} else {
+			help = styleDim.Render(
+				"  Tab/F1-F5  •  1-3 layer  •  a add/edit remap  •  d reset selected  •  f Fn key  •  r refresh  •  q quit",
+			)
+		}
 	}
 	return "\n" + card + "\n" + help + "\n"
 }

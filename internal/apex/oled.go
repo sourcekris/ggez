@@ -7,9 +7,11 @@ import (
 )
 
 const (
-	cmdOLEDLiveDevice byte = 0x1F
-	cmdOLEDLiveWrite  byte = 0x81
-	cmdOLEDReset      byte = 0x82
+	cmdOLEDLiveDevice    byte = 0x1F
+	cmdOLEDLiveWrite     byte = 0x81
+	cmdOLEDReset         byte = 0x82
+	cmdOLEDPersistDevice byte = 0x38
+	cmdOLEDPersistWrite  byte = 0x83
 )
 
 // BuildOLEDLiveReport builds a 645-byte Windows HID Feature report for volatile
@@ -20,6 +22,18 @@ func BuildOLEDLiveReport(packed [oled.PackedSize]byte) []byte {
 	report[1] = cmdOLEDLiveDevice
 	report[2] = cmdOLEDLiveWrite
 	copy(report[3:3+oled.PackedSize], packed[:])
+	return report
+}
+
+// BuildOLEDPersistReport builds a 645-byte Windows HID Feature report for the
+// persistent OLED command: [0x00, 0x38, 0x83, 0x00, <640-byte SSD1306 payload>, 0x00].
+func BuildOLEDPersistReport(packed [oled.PackedSize]byte) []byte {
+	report := make([]byte, FeatureReportSize)
+	report[0] = ReportID
+	report[1] = cmdOLEDPersistDevice
+	report[2] = cmdOLEDPersistWrite
+	report[3] = 0x00
+	copy(report[4:4+oled.PackedSize], packed[:])
 	return report
 }
 
@@ -40,6 +54,22 @@ func (k *Keyboard) SetOLEDLiveRaw(packed [oled.PackedSize]byte) error {
 	report := BuildOLEDLiveReport(packed)
 	if err := k.tr.SetFeature(report); err != nil {
 		return fmt.Errorf("write live OLED frame (0x1F 0x81): %w", err)
+	}
+	return nil
+}
+
+// SetOLEDPersist sends the onboard OLED image command (Feature 0x38 0x83 0x00).
+// To also survive a power cycle, save the bitmap inside an onboard flash profile.
+func (k *Keyboard) SetOLEDPersist(bmp *oled.Bitmap) error {
+	if bmp == nil {
+		bmp = oled.New()
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	report := BuildOLEDPersistReport(bmp.PackSSD1306())
+	if err := k.tr.SetFeature(report); err != nil {
+		return fmt.Errorf("write persistent OLED frame (0x38 0x83): %w", err)
 	}
 	return nil
 }

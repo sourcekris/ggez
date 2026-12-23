@@ -255,19 +255,26 @@ func ParseOnboardProfile(slot uint8, data []byte) (*OnboardProfile, error) {
 				p.NormalCustomCount++
 			}
 		}
-		// Meta (Fn) layer: 0x62 = built-in firmware action, 0x00 = unbound.
-		mOff := offMetaMappings + i*5
-		switch data[mOff] {
-		case 0x00:
-		case 0x62:
-			p.MetaFnActionCount++
-		default:
-			p.MetaCustomCount++
+		// Meta (Fn) layer: 0x62 = built-in firmware action; 0x00 or soft-unbound
+		// (0x51 00 00 00 00 on untouched factory slots) = blank.
+		if !isIgnoredMediaHID(hidCode) {
+			mOff := offMetaMappings + i*5
+			mFn := data[mOff]
+			mSoftUnbound := mFn == FnKeyboard && data[mOff+1] == 0 && data[mOff+2] == 0 && data[mOff+3] == 0 && data[mOff+4] == 0
+			switch {
+			case mFn == 0x00 || mSoftUnbound:
+			case mFn == 0x62:
+				p.MetaFnActionCount++
+			default:
+				p.MetaCustomCount++
+			}
 		}
 		// Second actuation bindings (first 70 slots only).
 		if i < NumFirmwareAnalogSlots {
 			sOff := offSecondMappings + i*5
-			if data[sOff] != 0x00 {
+			sFn := data[sOff]
+			sSoftUnbound := sFn == FnKeyboard && data[sOff+1] == 0 && data[sOff+2] == 0 && data[sOff+3] == 0 && data[sOff+4] == 0
+			if sFn != 0x00 && !sSoftUnbound {
 				p.SecondBindCount++
 			}
 		}

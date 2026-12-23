@@ -184,4 +184,33 @@ func TestModelProfilesTabAndAdopt(t *testing.T) {
 	if m.act.levels[0x1A] != 6 || m.act.rtModes[0x1A] != apex.ReleaseModeRapidTrigger || m.act.socd != socdAD {
 		t.Fatalf("adoptProfile did not copy expected settings into F3 Actuation")
 	}
+
+	// Press 's' to enter flash-save confirmation, then Esc to cancel safely.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	m = next.(Model)
+	if !m.profiles.confirmSave || !strings.Contains(m.View(), "CONFIRM FLASH WRITE") {
+		t.Fatalf("expected flash save confirmation banner")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.profiles.confirmSave {
+		t.Fatalf("expected Esc to cancel flash save confirmation")
+	}
+}
+
+func TestModelRemapTab(t *testing.T) {
+	m := New(nil, apex.Status{Firmware: "1.19.7"})
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyF5})
+	m = next.(Model)
+	if m.tab != tabRemap {
+		t.Fatalf("tab = %v, want tabRemap", m.tab)
+	}
+	m.remap.loaded[apex.LayerNormal] = true
+	m.remap.layers[apex.LayerNormal] = map[byte]apex.Binding{
+		0x39: apex.BindingKeyboard(0x29), // Caps -> Esc
+	}
+	view := m.View()
+	if !strings.Contains(view, "Key Remapping") || !strings.Contains(view, "Caps") || !strings.Contains(view, "Esc") {
+		t.Fatalf("Remap view missing expected binding display")
+	}
 }

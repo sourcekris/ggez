@@ -118,9 +118,21 @@ const NumFirmwareAnalogSlots = 70
 // AnalogKeys lists all 68 OmniPoint Hall-effect HID usage codes in ascending order.
 var AnalogKeys = buildAnalogKeys()
 
+// MappableKeys lists all 91 user-rebindable HID usage codes in ascending order
+// (every populated slot in DeviceKeyIndexToHID excluding the 6 hard-wired media/OLED buttons).
+var MappableKeys = buildMappableKeys()
+
 var analogKeySet = func() map[byte]bool {
 	m := make(map[byte]bool, len(AnalogKeys))
 	for _, code := range AnalogKeys {
+		m[code] = true
+	}
+	return m
+}()
+
+var mappableKeySet = func() map[byte]bool {
+	m := make(map[byte]bool, len(MappableKeys))
+	for _, code := range MappableKeys {
 		m[code] = true
 	}
 	return m
@@ -139,9 +151,26 @@ func buildAnalogKeys() []byte {
 	return keys
 }
 
+func buildMappableKeys() []byte {
+	keys := make([]byte, 0, 91)
+	for _, code := range DeviceKeyIndexToHID {
+		if code == 0 || isIgnoredMediaHID(code) {
+			continue
+		}
+		keys = append(keys, code)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 // IsAnalogKey reports whether hidCode is one of the 68 adjustable OmniPoint switches.
 func IsAnalogKey(hidCode byte) bool {
 	return analogKeySet[hidCode]
+}
+
+// IsMappableKey reports whether hidCode is one of the 91 rebindable keys.
+func IsMappableKey(hidCode byte) bool {
+	return mappableKeySet[hidCode]
 }
 
 // Common analog key groups for CLI & TUI shortcuts.

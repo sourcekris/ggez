@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,7 +21,7 @@ import (
 	"github.com/sourcekris/ggez/internal/tui"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -51,6 +52,8 @@ func run(args []string) error {
 		return runSOCD(args[1:])
 	case "slot":
 		return runSlot(args[1:])
+	case "remap":
+		return runRemap(args[1:])
 	case "profile", "profiles":
 		return runProfile(args[1:])
 	case "version", "-v", "--version":
@@ -359,9 +362,80 @@ func runOLED(args []string) error {
 		fmt.Println("Restored firmware OLED display (0x1F 0x82)")
 		return nil
 
+	case "persist":
+		return runOLEDPersist(args[1:])
+
 	default:
-		return fmt.Errorf("unknown oled subcommand %q (expected banner, hud, text, clock, image, pattern, or clear)", args[0])
+		return fmt.Errorf("unknown oled subcommand %q (expected banner, hud, text, clock, image, pattern, persist, or clear)", args[0])
 	}
+}
+
+func runOLEDPersist(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: ggez oled persist <banner|text|image> [args...]")
+	}
+	boolFlags := map[string]bool{"-invert": true, "--invert": true, "-dither": true, "--dither": true}
+
+	var bmp *oled.Bitmap
+	var desc string
+	switch args[0] {
+	case "banner":
+		fs := flag.NewFlagSet("oled persist banner", flag.ContinueOnError)
+		invert := fs.Bool("invert", false, "invert pixels")
+		if err := fs.Parse(reorderFlags(args[1:], boolFlags)); err != nil {
+			return err
+		}
+		bmp = oled.Banner(*invert)
+		desc = "ggez banner"
+	case "text":
+		fs := flag.NewFlagSet("oled persist text", flag.ContinueOnError)
+		scale := fs.Int("scale", 0, "font scale: 0=auto, 1-3")
+		invert := fs.Bool("invert", false, "invert pixels")
+		if err := fs.Parse(reorderFlags(args[1:], boolFlags)); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 {
+			return fmt.Errorf("usage: ggez oled persist text <msg> [--scale 0-3] [--invert]")
+		}
+		msg := strings.Join(fs.Args(), " ")
+		bmp = oled.RenderText(msg, *scale, *invert)
+		desc = fmt.Sprintf("text %q", msg)
+	case "image":
+		fs := flag.NewFlagSet("oled persist image", flag.ContinueOnError)
+		dither := fs.Bool("dither", false, "apply Floyd-Steinberg dithering")
+		threshold := fs.Int("threshold", 128, "luminance threshold (1-255)")
+		invert := fs.Bool("invert", false, "invert pixels")
+		if err := fs.Parse(reorderFlags(args[1:], boolFlags)); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: ggez oled persist image <file> [--dither] [--threshold 128] [--invert]")
+		}
+		var err error
+		bmp, err = oled.LoadImageFile(fs.Arg(0), oled.ImageOptions{
+			Threshold: uint8(clamp(*threshold, 1, 255)),
+			Dither:    *dither,
+			Invert:    *invert,
+		})
+		if err != nil {
+			return err
+		}
+		desc = fmt.Sprintf("image %s", fs.Arg(0))
+	default:
+		return fmt.Errorf("unknown persist source %q (expected banner, text, or image)", args[0])
+	}
+
+	kb, err := openKeyboard()
+	if err != nil {
+		return err
+	}
+	defer kb.Close()
+
+	if err := kb.SetOLEDPersist(bmp); err != nil {
+		return err
+	}
+	fmt.Printf("Sent persistent OLED %s (0x38 0x83 0x00)\n", desc)
+	return nil
 }
 
 func runActuation(args []string) error {
@@ -611,12 +685,178 @@ func runSlot(args []string) error {
 	return nil
 }
 
-func runProfile(args []string) error {
+func runRemap(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("profile requires a subcommand: list, show, backup, or inspect")
+		return fmt.Errorf("remap requires a subcommand: list, set, reset, or fn-key")
 	}
 
-	boolFlags := map[string]bool{"-oled": true, "--oled": true}
+	boolFlags := map[string]bool{"-all": true, "--all": true}
+
+	switch args[0] {
+	case "list":
+		fs := flag.NewFlagSet("remap list", flag.ContinueOnError)
+		layerStr := fs.String("layer", "normal", "layer: normal, fn, or dual")
+		showAll := fs.Bool("all", false, "show all keys including defaults")
+		if err := fs.Parse(reorderFlags(args[1:], boolFlags)); err != nil {
+			return err
+		}
+		layer, err := apex.ParseMappingLayer(*layerStr)
+		if err != nil {
+			return err
+		}
+		kb, err := openKeyboard()
+		if err != nil {
+			return err
+		}
+		defer kb.Close()
+
+		bindings, err := kb.ReadMappings(layer)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Live RAM Bindings — %s Layer (%d keys read via 0xB6)\n", layer, len(bindings))
+		custom := 0
+		var stockFn []string
+		for _, code := range layer.HIDOrder() {
+			b := bindings[code]
+			if layer == apex.LayerMeta && b.Function == apex.FnFirmwareMeta {
+				stockFn = append(stockFn, fmt.Sprintf("%s (%s)", apex.KeyName(code), b.Summary()))
+				if !*showAll {
+					continue
+				}
+			}
+			if !*showAll && b.IsBlankFor(layer, code) {
+				continue
+			}
+			fmt.Printf("  %-8s (0x%02X)  ->  %s\n", apex.KeyName(code), code, b.Summary())
+			custom++
+		}
+		if custom == 0 && !*showAll {
+			fmt.Println("  (no custom remaps — all keys at factory default)")
+		}
+		if len(stockFn) > 0 && !*showAll {
+			fmt.Printf("  Stock 0x62 Fn shortcuts preserved (%d): %s\n", len(stockFn), strings.Join(stockFn, ", "))
+		}
+		return nil
+
+	case "set":
+		fs := flag.NewFlagSet("remap set", flag.ContinueOnError)
+		layerStr := fs.String("layer", "normal", "layer: normal, fn, or dual")
+		if err := fs.Parse(reorderFlags(args[1:], nil)); err != nil {
+			return err
+		}
+		if fs.NArg() != 2 {
+			return fmt.Errorf("usage: ggez remap set <key> <target> [--layer normal|fn|dual]")
+		}
+		layer, err := apex.ParseMappingLayer(*layerStr)
+		if err != nil {
+			return err
+		}
+		srcCode, err := apex.ParseKeyHID(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(layer.HIDOrder(), srcCode) {
+			return fmt.Errorf("key %s (0x%02X) is not rebindable on %s layer", apex.KeyName(srcCode), srcCode, layer)
+		}
+		var bind apex.Binding
+		if strings.EqualFold(fs.Arg(1), "default") || strings.EqualFold(fs.Arg(1), "reset") {
+			bind = layer.BlankBinding(srcCode)
+		} else {
+			bind, err = apex.ParseBindingSpec(fs.Arg(1))
+			if err != nil {
+				return err
+			}
+		}
+
+		kb, err := openKeyboard()
+		if err != nil {
+			return err
+		}
+		defer kb.Close()
+
+		// Always read-modify-write so existing remaps and stock 0x62 Fn shortcuts are preserved.
+		current, err := kb.ReadMappings(layer)
+		if err != nil {
+			return fmt.Errorf("read current %s layer before write: %w", layer, err)
+		}
+		current[srcCode] = bind
+		if err := kb.WriteMappings(layer, current); err != nil {
+			return err
+		}
+		fmt.Printf("Remapped %s -> %s on %s layer (RAM-only 0x36)\n", apex.KeyName(srcCode), bind.Summary(), layer)
+		return nil
+
+	case "reset":
+		fs := flag.NewFlagSet("remap reset", flag.ContinueOnError)
+		layerStr := fs.String("layer", "normal", "layer: normal, fn, or dual")
+		if err := fs.Parse(reorderFlags(args[1:], nil)); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: ggez remap reset <key> [--layer normal|fn|dual]")
+		}
+		layer, err := apex.ParseMappingLayer(*layerStr)
+		if err != nil {
+			return err
+		}
+		srcCode, err := apex.ParseKeyHID(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		kb, err := openKeyboard()
+		if err != nil {
+			return err
+		}
+		defer kb.Close()
+
+		current, err := kb.ReadMappings(layer)
+		if err != nil {
+			return err
+		}
+		current[srcCode] = layer.BlankBinding(srcCode)
+		if err := kb.WriteMappings(layer, current); err != nil {
+			return err
+		}
+		fmt.Printf("Reset %s on %s layer back to default (RAM-only 0x36)\n", apex.KeyName(srcCode), layer)
+		return nil
+
+	case "fn-key":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: ggez remap fn-key <key>  (e.g. ss, caps, rwin)")
+		}
+		code, err := apex.ParseKeyHID(args[1])
+		if err != nil {
+			return err
+		}
+		kb, err := openKeyboard()
+		if err != nil {
+			return err
+		}
+		defer kb.Close()
+
+		if err := kb.SetMetaToggleKey(code); err != nil {
+			return err
+		}
+		fmt.Printf("Set Fn trigger key to %s (0x%02X, RAM-only 0x35)\n", apex.KeyName(code), code)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown remap subcommand %q (expected list, set, reset, or fn-key)", args[0])
+	}
+}
+
+func runProfile(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("profile requires a subcommand: list, show, backup, inspect, save, or restore")
+	}
+
+	boolFlags := map[string]bool{
+		"-oled": true, "--oled": true,
+		"-oled-banner": true, "--oled-banner": true,
+		"-both": true, "--both": true,
+		"-no-backup": true, "--no-backup": true,
+	}
 
 	switch args[0] {
 	case "list":
@@ -755,8 +995,278 @@ func runProfile(args []string) error {
 		}
 		return nil
 
+	case "save":
+		fs := flag.NewFlagSet("profile save", flag.ContinueOnError)
+		name := fs.String("name", "", "new profile name (max 23 ASCII chars)")
+		actStr := fs.String("act", "", "primary actuation mm (0.1-4.0)")
+		keysSpec := fs.String("keys", "all", "target analog keys for --act/--rt: all, wasd, fps, or list")
+		rtStr := fs.String("rt", "", "rapid trigger: on or off")
+		sensMM := fs.Float64("sens", 0, "rapid trigger sensitivity mm (0.1-2.0)")
+		socdStr := fs.String("socd", "", "rapid tap / SOCD: on or off")
+		pairsSpec := fs.String("pairs", "a:d", "SOCD pairs when --socd on (e.g. a:d,w:s)")
+		socdMode := fs.Int("mode", 0, "SOCD resolution mode (0-3)")
+		socdBoth := fs.Bool("both", false, "SOCD report both keys (bit 7)")
+		protMS := fs.Int("prot-ms", 0, "Protection Mode duration in ms (e.g. 500)")
+		protDist := fs.Int("prot-dist", -1, "Protection Mode per-key distance (0-40, factory 20)")
+		remapSpec := fs.String("remap", "", "comma-separated key=target remaps (e.g. caps=esc,rwin=media:play)")
+		remapLayerStr := fs.String("remap-layer", "normal", "layer for --remap: normal, fn, or dual")
+		fnKeyStr := fs.String("fn-key", "", "Fn trigger key (e.g. ss, caps, rwin)")
+		oledBanner := fs.Bool("oled-banner", false, "store built-in ggez banner in profile OLED")
+		oledText := fs.String("oled-text", "", "store centered text in profile OLED (use | for 2 lines)")
+		oledImage := fs.String("oled-image", "", "store PNG/JPG/GIF image in profile OLED")
+		noBackup := fs.Bool("no-backup", false, "skip automatic pre-write backup to backups/")
+		if err := fs.Parse(reorderFlags(args[1:], boolFlags)); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: ggez profile save <1-5> [--name ...] [--act 0.4 --keys wasd] [--rt on --sens 0.2] [--socd on --pairs a:d] [--prot-ms 500 --prot-dist 20] [--remap caps=esc] [--oled-banner|--oled-text ...]")
+		}
+		n, err := strconv.Atoi(fs.Arg(0))
+		if err != nil || n < 1 || n > apex.ProfileSlotCount {
+			return fmt.Errorf("invalid slot %q (must be 1..%d)", fs.Arg(0), apex.ProfileSlotCount)
+		}
+		slot := uint8(n - 1)
+
+		kb, err := openKeyboard()
+		if err != nil {
+			return err
+		}
+		defer kb.Close()
+
+		// Step 1: Read existing slot fresh (strict read-modify-write).
+		prof, err := kb.ReadOnboardProfile(slot)
+		if err != nil {
+			return fmt.Errorf("pre-write read of slot %d failed: %w", n, err)
+		}
+		origCRC := prof.StoredCRC
+
+		// Step 2: Automatic pre-write safety backup.
+		if !*noBackup {
+			if err := os.MkdirAll("backups", 0o755); err != nil {
+				return err
+			}
+			bPath := filepath.Join("backups", fmt.Sprintf("pre-write-slot-%d-%s.bin", n, time.Now().Format("20060102-150405")))
+			if err := os.WriteFile(bPath, prof.Raw[:], 0o644); err != nil {
+				return fmt.Errorf("save pre-write backup: %w", err)
+			}
+			fmt.Printf("Saved pre-write backup -> %s (CRC 0x%08X)\n", bPath, origCRC)
+		}
+
+		// Step 3: Patch requested fields.
+		if *name != "" {
+			prof.SetName(*name)
+		}
+		if *actStr != "" {
+			mm, err := parseMM(*actStr, 0.1, 4.0)
+			if err != nil {
+				return err
+			}
+			keys, err := apex.ParseAnalogKeySpec(*keysSpec)
+			if err != nil {
+				return err
+			}
+			lvl := apex.LevelFromMM(mm)
+			patch := make(map[byte]int, len(keys))
+			for _, k := range keys {
+				patch[k] = lvl
+			}
+			prof.SetPrimaryActuation(patch)
+		}
+		if *rtStr != "" {
+			var mode apex.ReleaseMode
+			switch strings.ToLower(*rtStr) {
+			case "on", "true", "1":
+				mode = apex.ReleaseModeRapidTrigger
+			case "off", "false", "0":
+				mode = apex.ReleaseModeOff
+			default:
+				return fmt.Errorf("invalid --rt %q (expected on or off)", *rtStr)
+			}
+			keys, err := apex.ParseAnalogKeySpec(*keysSpec)
+			if err != nil {
+				return err
+			}
+			mPatch := make(map[byte]apex.ReleaseMode, len(keys))
+			for _, k := range keys {
+				mPatch[k] = mode
+			}
+			prof.SetReleaseModes(mPatch)
+		}
+		if *sensMM > 0 {
+			keys, err := apex.ParseAnalogKeySpec(*keysSpec)
+			if err != nil {
+				return err
+			}
+			sens := uint8(clamp(int(math.Round(*sensMM*10.0)), int(apex.MinRTSensitivity), int(apex.MaxRTSensitivity)))
+			sPatch := make(map[byte]uint8, len(keys))
+			for _, k := range keys {
+				sPatch[k] = sens
+			}
+			prof.SetRTSensitivity(sPatch)
+		}
+		if *socdStr != "" {
+			var en bool
+			switch strings.ToLower(*socdStr) {
+			case "on", "true", "1":
+				en = true
+			case "off", "false", "0":
+				en = false
+			default:
+				return fmt.Errorf("invalid --socd %q (expected on or off)", *socdStr)
+			}
+			var pairs []apex.RapidTapPair
+			if en {
+				for _, tok := range strings.Split(*pairsSpec, ",") {
+					tok = strings.TrimSpace(tok)
+					if tok == "" {
+						continue
+					}
+					k1, k2, ok := strings.Cut(tok, ":")
+					if !ok {
+						return fmt.Errorf("invalid SOCD pair %q (expected key1:key2)", tok)
+					}
+					h1, err := apex.ParseKeyHID(k1)
+					if err != nil {
+						return err
+					}
+					h2, err := apex.ParseKeyHID(k2)
+					if err != nil {
+						return err
+					}
+					pairs = append(pairs, apex.RapidTapPair{
+						HID1:       h1,
+						HID2:       h2,
+						Mode:       uint8(clamp(*socdMode, 0, 3)),
+						ReportBoth: *socdBoth,
+					})
+				}
+			}
+			prof.SetRapidTap(en, pairs)
+		}
+		if *protMS > 0 || *protDist >= 0 {
+			var distMap map[byte]uint8
+			if *protDist >= 0 {
+				distMap = make(map[byte]uint8, len(apex.AnalogKeys))
+				d := uint8(clamp(*protDist, 0, 40))
+				for _, k := range apex.AnalogKeys {
+					distMap[k] = d
+				}
+			}
+			prof.SetProtection(uint32(max(*protMS, 0)), distMap)
+		}
+		if *fnKeyStr != "" {
+			code, err := apex.ParseKeyHID(*fnKeyStr)
+			if err != nil {
+				return err
+			}
+			prof.SetMetaToggleHID(code)
+		}
+		if *remapSpec != "" {
+			layer, err := apex.ParseMappingLayer(*remapLayerStr)
+			if err != nil {
+				return err
+			}
+			patch := make(map[byte]apex.Binding)
+			for _, tok := range strings.Split(*remapSpec, ",") {
+				tok = strings.TrimSpace(tok)
+				if tok == "" {
+					continue
+				}
+				lhs, rhs, ok := strings.Cut(tok, "=")
+				if !ok {
+					return fmt.Errorf("invalid --remap token %q (expected key=target)", tok)
+				}
+				srcCode, err := apex.ParseKeyHID(lhs)
+				if err != nil {
+					return err
+				}
+				if !slices.Contains(layer.HIDOrder(), srcCode) {
+					return fmt.Errorf("key %s not rebindable on %s layer", apex.KeyName(srcCode), layer)
+				}
+				if strings.EqualFold(rhs, "default") || strings.EqualFold(rhs, "reset") {
+					patch[srcCode] = layer.BlankBinding(srcCode)
+				} else {
+					b, err := apex.ParseBindingSpec(rhs)
+					if err != nil {
+						return err
+					}
+					patch[srcCode] = b
+				}
+			}
+			prof.SetBindings(layer, patch)
+		}
+		switch {
+		case *oledBanner:
+			prof.SetOLED(oled.Banner(false))
+		case *oledText != "":
+			prof.SetOLED(oled.RenderText(*oledText, 0, false))
+		case *oledImage != "":
+			bmp, err := oled.LoadImageFile(*oledImage, oled.ImageOptions{Threshold: 128, Dither: true})
+			if err != nil {
+				return err
+			}
+			prof.SetOLED(bmp)
+		}
+
+		fmt.Printf("Flashing Slot %d (%q) and verifying byte-for-byte read-back...\n", n, prof.Name)
+		if err := kb.WriteOnboardProfile(slot, prof, true); err != nil {
+			return err
+		}
+		fmt.Printf("Flashed & VERIFIED Slot %d (%q) — STM32 CRC-32 0x%08X (12,324/12,324 bytes matched)\n",
+			n, prof.Name, prof.StoredCRC)
+		return nil
+
+	case "restore":
+		fs := flag.NewFlagSet("profile restore", flag.ContinueOnError)
+		noBackup := fs.Bool("no-backup", false, "skip automatic pre-restore backup")
+		if err := fs.Parse(reorderFlags(args[1:], boolFlags)); err != nil {
+			return err
+		}
+		if fs.NArg() != 2 {
+			return fmt.Errorf("usage: ggez profile restore <1-5> <backup.bin> [--no-backup]")
+		}
+		n, err := strconv.Atoi(fs.Arg(0))
+		if err != nil || n < 1 || n > apex.ProfileSlotCount {
+			return fmt.Errorf("invalid slot %q (must be 1..%d)", fs.Arg(0), apex.ProfileSlotCount)
+		}
+		slot := uint8(n - 1)
+		data, err := os.ReadFile(fs.Arg(1))
+		if err != nil {
+			return err
+		}
+		prof, err := apex.ParseOnboardProfile(slot, data)
+		if err != nil {
+			return fmt.Errorf("refusing to flash invalid backup %q: %w", fs.Arg(1), err)
+		}
+
+		kb, err := openKeyboard()
+		if err != nil {
+			return err
+		}
+		defer kb.Close()
+
+		if !*noBackup {
+			if existing, err := kb.ReadOnboardProfile(slot); err == nil && existing != nil {
+				if err := os.MkdirAll("backups", 0o755); err == nil {
+					bPath := filepath.Join("backups", fmt.Sprintf("pre-restore-slot-%d-%s.bin", n, time.Now().Format("20060102-150405")))
+					if err := os.WriteFile(bPath, existing.Raw[:], 0o644); err == nil {
+						fmt.Printf("Saved pre-restore backup -> %s (CRC 0x%08X)\n", bPath, existing.StoredCRC)
+					}
+				}
+			}
+		}
+
+		fmt.Printf("Restoring %q into Slot %d (%q, CRC 0x%08X) and verifying byte-for-byte...\n",
+			fs.Arg(1), n, prof.Name, prof.StoredCRC)
+		if err := kb.WriteOnboardProfile(slot, prof, true); err != nil {
+			return err
+		}
+		fmt.Printf("Restored & VERIFIED Slot %d (%q) — STM32 CRC-32 0x%08X (12,324/12,324 bytes matched)\n",
+			n, prof.Name, prof.StoredCRC)
+		return nil
+
 	default:
-		return fmt.Errorf("unknown profile subcommand %q (expected list, show, backup, or inspect)", args[0])
+		return fmt.Errorf("unknown profile subcommand %q (expected list, show, backup, inspect, save, or restore)", args[0])
 	}
 }
 
@@ -905,6 +1415,7 @@ Usage:
   ggez oled clock [--live] [--invert]                       Show digital clock (--live streams at 1 Hz)
   ggez oled image <file> [--dither] [--threshold 128]       Render PNG/JPG/GIF onto 128x40 OLED
   ggez oled pattern [--invert] [--preview]                  Show 128x40 alignment test pattern
+  ggez oled persist <banner|text|image> [args...]           Send persistent OLED image (0x38 0x83)
   ggez oled clear                                           Restore firmware OLED display (0x1F 0x82)
 
   ggez actuation set <0.1-4.0> [--keys all|wasd|fps|w,a..]  Set primary OmniPoint actuation (RAM-only)
@@ -913,10 +1424,17 @@ Usage:
   ggez socd set <on|off> [--pairs a:d,w:s] [--both]         Configure Rapid Tap / SOCD pairs (RAM-only)
   ggez slot <1-5>                                           Load onboard flash profile Config 1-5 (0xB2)
 
+  ggez remap list [--layer normal|fn|dual] [--all]          Read live RAM bindings via 0xB6
+  ggez remap set <key> <target> [--layer normal|fn|dual]    Remap key (e.g. caps esc, caps ctrl+a, w media:play)
+  ggez remap reset <key> [--layer normal|fn|dual]           Reset key back to layer default
+  ggez remap fn-key <key>                                   Set Fn trigger key in RAM (0x35)
+
   ggez profile list                                         Read & verify all 5 flash slots (read-only)
   ggez profile show <1-5> [--oled]                          Inspect decoded flash slot (+ stored OLED)
   ggez profile backup [1-5|all] [--dir backups]             Save verified 12,324-byte .bin flash backups
   ggez profile inspect <file.bin> [--oled]                  Decode an offline .bin profile backup
+  ggez profile save <1-5> [flags...]                        Read-modify-write slot with auto-backup + CRC verify
+  ggez profile restore <1-5> <backup.bin>                   Verify & restore .bin backup to flash slot
 
   ggez version                                              Print version`)
 }

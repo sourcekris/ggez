@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,12 +12,13 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/sourcekris/ggez/internal/apex"
+	"github.com/sourcekris/ggez/internal/oled"
 )
 
 type profileLoadedMsg struct {
-	slot       uint8
-	prof       *apex.OnboardProfile
-	err        error
+	slot        uint8
+	prof        *apex.OnboardProfile
+	err         error
 	continueAll bool
 	startupSeed bool
 }
@@ -26,12 +28,22 @@ type profileBackupMsg struct {
 	err   error
 }
 
+type profileSavedMsg struct {
+	slot       uint8
+	prof       *apex.OnboardProfile
+	backupPath string
+	err        error
+}
+
 type profilesState struct {
-	selected int
-	loading  bool
-	loaded   bool
-	slots    [apex.ProfileSlotCount]*apex.OnboardProfile
-	errs     [apex.ProfileSlotCount]string
+	selected      int
+	loading       bool
+	loaded        bool
+	saving        bool
+	confirmSave   bool
+	confirmOLED   bool // true when user pressed 'S' to also persist current OLED bitmap
+	slots         [apex.ProfileSlotCount]*apex.OnboardProfile
+	errs          [apex.ProfileSlotCount]string
 }
 
 func newProfilesState() profilesState {
@@ -70,7 +82,10 @@ func (m Model) handleProfileLoaded(msg profileLoadedMsg) (tea.Model, tea.Cmd) {
 	if msg.startupSeed {
 		if msg.prof != nil && msg.prof.Valid() && !m.act.live {
 			m.act.adoptProfile(msg.prof)
-			m.statusLine = fmt.Sprintf("Synced Slot 1 (%q, CRC OK) into F3 Actuation — press Tab / F1-F4", msg.prof.Name)
+			if msg.prof.MetaToggleHID != 0 {
+				m.remap.fnKey = msg.prof.MetaToggleHID
+			}
+			m.statusLine = fmt.Sprintf("Synced Slot 1 (%q, CRC OK) into F3 Actuation — press Tab / F1-F5", msg.prof.Name)
 		}
 		return m, nil
 	}
@@ -105,6 +120,27 @@ func (m Model) startReadAllProfiles() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateProfilesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.profiles.saving {
+		return m, nil
+	}
+	if m.profiles.confirmSave {
+		switch msg.String() {
+		case "y", "Y":
+			m.profiles.confirmSave = false
+			m.profiles.saving = true
+			includeOLED := m.profiles.confirmOLED
+			slot := uint8(m.profiles.selected)
+			m.errLine = ""
+			m.statusLine = fmt.Sprintf("Backing up, erasing, flashing & verifying Slot %d (~2-3s, do not unplug)...", slot+1)
+			return m, m.flashSaveSlotCmd(slot, includeOLED)
+		case "n", "N", "esc":
+			m.profiles.confirmSave = false
+			m.statusLine = "Flash save cancelled (flash untouched)"
+			return m, nil
+		}
+		return m, nil
+	}
+
 	switch msg.String() {
 	case "up", "k":
 		if m.profiles.selected > 0 {
@@ -132,8 +168,22 @@ func (m Model) updateProfilesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.act.adoptProfile(p)
+		if p.MetaToggleHID != 0 {
+			m.remap.fnKey = p.MetaToggleHID
+		}
 		cmd := m.sendLoadSlot(p.Slot)
 		return m, m.withAutoHUD(cmd)
+
+	case "s", "S":
+		p := m.profiles.slots[m.profiles.selected]
+		if p == nil {
+			m.errLine = "Slot not loaded yet — press r to read from flash first"
+			return m, nil
+		}
+		m.profiles.confirmSave = true
+		m.profiles.confirmOLED = (msg.String() == "S")
+		m.errLine = ""
+		return m, nil
 
 	case "b":
 		p := m.profiles.slots[m.profiles.selected]
@@ -157,6 +207,77 @@ func (m Model) updateProfilesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, saveBackupsCmd(list)
 	}
 	return m, nil
+}
+
+func (m Model) flashSaveSlotCmd(slot uint8, includeOLED bool) tea.Cmd {
+	kb := m.kb
+	levels := maps.Clone(m.act.levels)
+	rtModes := maps.Clone(m.act.rtModes)
+	rtSens := maps.Clone(m.act.rtSens)
+	protMS := m.act.protMS
+	protDist := m.act.protDist
+	socdOn := m.act.socd != socdOff
+	socdPairs := m.act.socd.pairs()
+	fnKey := m.remap.fnKey
+	var loadedLayers [3]bool
+	var layerCopies [3]map[byte]apex.Binding
+	for i := 0; i < 3; i++ {
+		loadedLayers[i] = m.remap.loaded[i]
+		if m.remap.loaded[i] {
+			layerCopies[i] = maps.Clone(m.remap.layers[i])
+		}
+	}
+	var oledBmp *oled.Bitmap
+	if includeOLED {
+		oledBmp = m.currentOLEDBitmap()
+	}
+
+	return func() tea.Msg {
+		if kb == nil {
+			return profileSavedMsg{slot: slot, err: fmt.Errorf("no keyboard connected")}
+		}
+		// Always read the current flash image fresh for true read-modify-write.
+		prof, err := kb.ReadOnboardProfile(slot)
+		if err != nil {
+			return profileSavedMsg{slot: slot, err: fmt.Errorf("pre-write read failed: %w", err)}
+		}
+		// Save automatic pre-write safety backup.
+		if err := os.MkdirAll("backups", 0o755); err != nil {
+			return profileSavedMsg{slot: slot, err: fmt.Errorf("create backups dir: %w", err)}
+		}
+		stamp := time.Now().Format("20060102-150405")
+		backupPath := filepath.Join("backups", fmt.Sprintf("pre-write-slot-%d-%s.bin", slot+1, stamp))
+		if err := os.WriteFile(backupPath, prof.Raw[:], 0o644); err != nil {
+			return profileSavedMsg{slot: slot, err: fmt.Errorf("save pre-write backup: %w", err)}
+		}
+
+		// Apply staged F3 Actuation + Protection + SOCD + F5 Remap + optional F2 OLED.
+		prof.SetPrimaryActuation(levels)
+		prof.SetReleaseModes(rtModes)
+		prof.SetRTSensitivity(rtSens)
+		protMap := make(map[byte]uint8, len(apex.AnalogKeys))
+		for _, code := range apex.AnalogKeys {
+			protMap[code] = protDist
+		}
+		prof.SetProtection(protMS, protMap)
+		prof.SetRapidTap(socdOn, socdPairs)
+		if fnKey != 0 {
+			prof.SetMetaToggleHID(fnKey)
+		}
+		for i := 0; i < 3; i++ {
+			if loadedLayers[i] {
+				prof.SetBindings(apex.MappingLayer(i), layerCopies[i])
+			}
+		}
+		if oledBmp != nil {
+			prof.SetOLED(oledBmp)
+		}
+
+		if err := kb.WriteOnboardProfile(slot, prof, true); err != nil {
+			return profileSavedMsg{slot: slot, backupPath: backupPath, err: err}
+		}
+		return profileSavedMsg{slot: slot, prof: prof, backupPath: backupPath}
+	}
 }
 
 func saveBackupsCmd(profiles []*apex.OnboardProfile) tea.Cmd {
@@ -196,11 +317,28 @@ func sanitizeFilename(s string) string {
 }
 
 func (m Model) renderProfilesTab(b *strings.Builder) {
-	badge := styleModeDirect.Render("Read-Only Flash Inspector")
-	if m.profiles.loading {
+	badge := styleModeDirect.Render("Flash Inspector & Verified Persistence")
+	if m.profiles.saving {
+		badge = styleStatusErr.Render("WRITING FLASH — DO NOT UNPLUG")
+	} else if m.profiles.loading {
 		badge = styleModeOnboard.Render("Reading Flash...")
 	}
 	b.WriteString(fmt.Sprintf("Onboard Flash: %s    %s\n\n", badge, styleMeta.Render("5 slots × 12,324 bytes (STM32 CRC-32)")))
+
+	if m.profiles.confirmSave {
+		p := m.profiles.slots[m.profiles.selected]
+		name := fmt.Sprintf("Slot %d", m.profiles.selected+1)
+		if p != nil && p.Name != "" {
+			name = fmt.Sprintf("Slot %d (%q)", p.Slot+1, p.Name)
+		}
+		oledNote := "preserves existing OLED"
+		if m.profiles.confirmOLED {
+			oledNote = "ALSO overwrites stored OLED with F2 preview"
+		}
+		b.WriteString(styleStatusErr.Render(fmt.Sprintf(
+			"  CONFIRM FLASH WRITE to %s (%s)? Auto-backup + byte-exact read-back verify.", name, oledNote)) + "\n")
+		b.WriteString(styleTitle.Render("  Press [y] to flash now, or [n / Esc] to cancel.") + "\n\n")
+	}
 
 	// 5-slot summary table
 	for i := 0; i < apex.ProfileSlotCount; i++ {

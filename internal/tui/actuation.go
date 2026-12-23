@@ -20,6 +20,7 @@ const (
 	actCtrlRT
 	actCtrlRTSens
 	actCtrlSOCD
+	actCtrlProt
 	actCtrlSlot
 	actCtrlCount
 )
@@ -139,9 +140,11 @@ type actState struct {
 	levels   map[byte]int              // HID -> 1..40 (0.1..4.0 mm)
 	rtModes  map[byte]apex.ReleaseMode // HID -> Off / RapidTrigger
 	rtSens   map[byte]uint8            // HID -> 1..20 (0.1..2.0 mm)
-	curDepth int                       // slider mirror for selected scope
+	curDepth int // slider mirror for selected scope
 	curRT    bool
 	curSens  uint8
+	protMS   uint32 // Protection Mode duration in ms (flash-persisted, factory 500)
+	protDist uint8  // Protection Mode distance (flash-persisted, factory 20)
 }
 
 func newActState() actState {
@@ -168,6 +171,8 @@ func newActState() actState {
 		curDepth: apex.DefaultActuation,
 		curRT:    false,
 		curSens:  apex.DefaultRTSensitivity,
+		protMS:   500,
+		protDist: 20,
 	}
 }
 
@@ -369,6 +374,12 @@ func (a *actState) adoptProfile(p *apex.OnboardProfile) {
 	} else {
 		a.socd = socdAD
 	}
+	if p.ProtectionDurationMS > 0 {
+		a.protMS = p.ProtectionDurationMS
+	}
+	if d, ok := p.ProtectionDistance[0x1A]; ok {
+		a.protDist = d
+	}
 	a.syncSlidersToScope()
 }
 
@@ -464,6 +475,18 @@ func (m Model) updateActuationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.adjustActControl(-1)
 	case "right", "l":
 		return m.adjustActControl(1)
+	case "[":
+		if m.act.ctrl == actCtrlProt && m.act.protDist > 0 {
+			m.act.protDist--
+			m.statusLine = fmt.Sprintf("Protection Mode staged: %d ms, dist %d (save in F4 Profiles to persist)", m.act.protMS, m.act.protDist)
+		}
+		return m, nil
+	case "]":
+		if m.act.ctrl == actCtrlProt && m.act.protDist < 40 {
+			m.act.protDist++
+			m.statusLine = fmt.Sprintf("Protection Mode staged: %d ms, dist %d (save in F4 Profiles to persist)", m.act.protMS, m.act.protDist)
+		}
+		return m, nil
 	case "pgdown":
 		if m.act.ctrl == actCtrlDepth {
 			m.act.applyDepthToScope(m.act.curDepth - 5)
@@ -543,6 +566,18 @@ func (m Model) adjustActControl(delta int) (tea.Model, tea.Cmd) {
 		}
 		m.act.socd = socdPreset(n % int(socdCount))
 		return m, m.withAutoHUD(m.sendSOCD())
+
+	case actCtrlProt:
+		next := int(m.act.protMS) + delta*50
+		if next < 100 {
+			next = 100
+		}
+		if next > 2000 {
+			next = 2000
+		}
+		m.act.protMS = uint32(next)
+		m.statusLine = fmt.Sprintf("Protection Mode staged: %d ms, dist %d (save in F4 Profiles to persist)", m.act.protMS, m.act.protDist)
+		return m, nil
 
 	case actCtrlSlot:
 		n := int(m.act.slot) + delta
@@ -723,6 +758,7 @@ func (m Model) renderActuationTab(b *strings.Builder) {
 	b.WriteString(renderOptionRow("Rapid Trig", rtVal, !m.act.mapMode && m.act.ctrl == actCtrlRT) + "\n")
 	b.WriteString(renderFloatSlider("RT Sens", int(m.act.curSens), 1, 20, fmt.Sprintf("%.1fmm", float64(m.act.curSens)/10.0), !m.act.mapMode && m.act.ctrl == actCtrlRTSens, "#FB923C") + "\n")
 	b.WriteString(renderOptionRow("Rapid Tap", m.act.socd.label(), !m.act.mapMode && m.act.ctrl == actCtrlSOCD) + "\n")
+	b.WriteString(renderOptionRow("Protection", fmt.Sprintf("%d ms · dist %d  ([/] dist, flash-saved)", m.act.protMS, m.act.protDist), !m.act.mapMode && m.act.ctrl == actCtrlProt) + "\n")
 	b.WriteString(renderOptionRow("Load Slot", fmt.Sprintf("Config %d  (Enter to load from flash)", m.act.slot+1), !m.act.mapMode && m.act.ctrl == actCtrlSlot) + "\n\n")
 
 	b.WriteString(styleMeta.Render("  Quick depth: [1] 0.2mm  [2] 1.0mm  [3] 1.8mm  [4] 3.0mm   •   [o] Show HUD on OLED") + "\n\n")
