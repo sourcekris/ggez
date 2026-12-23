@@ -1,0 +1,61 @@
+# ggez
+
+A barebones, zero-bloat, open-source Go TUI & CLI controller for the wired **SteelSeries Apex Pro TKL Gen 3** (`USB 1038:1642`) on Windows 11.
+
+No SteelSeries GG. No background telemetry services. No admin privileges. No CGo or third-party native DLL blobs—talks directly to Windows' built-in `setupapi.dll`, `hid.dll`, and `kernel32.dll` (loaded strictly from `System32`).
+
+## Build
+
+```powershell
+go build -o ggez.exe ./cmd/ggez
+```
+
+## Usage
+
+```powershell
+# Launch the interactive Bubble Tea TUI (Tab or F1-F4 switches RGB / OLED / Actuation / Profiles)
+.\ggez.exe
+
+# Query device identity, firmware, layout, and region (read-only)
+.\ggez.exe info
+
+# Direct per-key RGB control (RAM-only; never touches onboard flash)
+.\ggez.exe rgb solid red
+.\ggez.exe rgb solid #00D7FF --brightness 70
+.\ggez.exe rgb key w=green a=green s=green d=green --bg #200000
+.\ggez.exe rgb clear
+
+# Volatile 128x40 OLED Smart Display (RAM-only; zero flash wear)
+.\ggez.exe oled banner --preview
+.\ggez.exe oled hud --act 0.4-1.8 --rt on --sens 0.2 --rt-scope WASD --socd A+D --preview
+.\ggez.exe oled text "GGEZ|WIN 11"
+.\ggez.exe oled clock --live
+.\ggez.exe oled image logo.png --dither
+.\ggez.exe oled clear
+
+# OmniPoint 3.0 actuation, Rapid Trigger, Rapid Tap / SOCD & onboard slots (RAM-only)
+.\ggez.exe actuation set 0.4 --keys wasd --default 1.8
+.\ggez.exe actuation dual 3.5 --keys w
+.\ggez.exe rt set on --keys wasd --sens 0.2
+.\ggez.exe socd set on --pairs a:d
+.\ggez.exe slot 1
+
+# Onboard flash profile inspection & factory backups (100% read-only, STM32 CRC-32 verified)
+.\ggez.exe profile list
+.\ggez.exe profile show 1 --oled
+.\ggez.exe profile backup all
+.\ggez.exe profile inspect backups\slot-1-config-1-*.bin --oled
+```
+
+## Roadmap
+
+- [x] **Phase 1:** Native Win32 HID transport, device diagnostics (`info`), direct 86-LED RGB (`solid`/`key`/`clear`), and interactive Bubble Tea RGB TUI
+- [x] **Phase 2:** Volatile 128×40 OLED Smart Display (`1F 81` / `1F 82`), built-in 5×7 pixel font, PNG/JPEG/GIF dithering, 1 Hz live clock, live Actuation/RT/SOCD Status HUD, and 64×10 Braille preview
+- [x] **Phase 3:** OmniPoint 3.0 per-key actuation (`0.1–4.0 mm`), dual actuation, Rapid Trigger & sensitivity, Rapid Tap / SOCD, onboard slot switching (`0xB2`), and interactive keymap TUI tab (RAM-only)
+- [x] **Phase 4:** Read-only onboard flash profile reader (`83 01`), STM32 CRC-32 verifier, full field & stored-OLED decoder, `.bin` backup utility, and **`F4 Profiles`** TUI tab
+- [ ] **Phase 5:** 3-layer key remapping, Protection Mode, and verified read-modify-write flash persistence
+- [ ] **Phase 6:** Declarative profile files (`apply`/`export`) & `0xFFC1` event listener
+
+## Protocol Attribution
+
+The `1038:1642` HID protocol specification used by `internal/apex` is adapted from [Apex Control (`docs/PROTOCOL.md`)](https://github.com/Rikearon/apex-control), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

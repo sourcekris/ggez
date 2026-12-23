@@ -1,0 +1,20 @@
+# Compiled binaries & release artifacts
+*.exe
+*.zip
+/ggez
+bin/
+dist/
+release_notes.md
+SHA256SUMS.txt
+
+# Profile backups & captures
+backups/
+*.bin
+*.pcap
+*.pcapng
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
