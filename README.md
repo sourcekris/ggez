@@ -4,9 +4,22 @@ A barebones, zero-bloat, open-source Go TUI & CLI controller for the wired **Ste
 
 No SteelSeries GG. No background telemetry services. No admin privileges. No CGo or third-party native DLL blobs—talks directly to Windows' built-in `setupapi.dll`, `hid.dll`, and `kernel32.dll` (loaded strictly from `System32`).
 
-## Build
+## TUI Screenshots
+
+| `F1` Direct RGB Sliders | `F2` Live 128×40 OLED + Status HUD (64×10 Braille) |
+| :---: | :---: |
+| ![F1 RGB Direct](docs/screenshots/tui-rgb.png) | ![F2 OLED Live Status HUD](docs/screenshots/tui-oled.png) |
+| **`F3` OmniPoint 3.0 Actuation, Rapid Trigger & SOCD** | **`F4` Read-Only Onboard Flash Inspector & Backups** |
+| ![F3 Actuation](docs/screenshots/tui-actuation.png) | ![F4 Profiles](docs/screenshots/tui-profiles.png) |
+
+## Install / Build
+
+Download the latest Windows x64 zip from [GitHub Releases](https://github.com/sourcekris/ggez/releases), or build from source with Go 1.26+:
 
 ```powershell
+go install github.com/sourcekris/ggez/cmd/ggez@latest
+
+# Or clone and build locally:
 go build -o ggez.exe ./cmd/ggez
 ```
 

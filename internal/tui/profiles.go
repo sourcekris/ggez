@@ -260,17 +260,20 @@ func (m Model) renderProfilesTab(b *strings.Builder) {
 		protDist = d
 	}
 
-	b.WriteString(fmt.Sprintf("  %s  Schema %d/%d  •  CRC 0x%08X (%s)\n",
+	b.WriteString(fmt.Sprintf("%s  Schema %d/%d  •  CRC 0x%08X (%s)\n",
 		styleTitle.Render(fmt.Sprintf("Slot %d (%s)", p.Slot+1, p.Name)),
 		p.Schema, p.DeviceSchema, p.StoredCRC, crcState,
 	))
 	b.WriteString(styleMeta.Render(fmt.Sprintf(
-		"  Fn Key: %s (0x%02X)  •  Protection: %dms / dist %d  •  Dual Act: %d keys  •  Remaps: %d norm, %d Fn (+%d stock)\n",
+		"Fn Key: %s (0x%02X)  •  Protection: %dms (dist %d)  •  Dual Act: %d keys",
 		apex.KeyName(p.MetaToggleHID), p.MetaToggleHID,
 		p.ProtectionDurationMS, protDist,
 		len(p.SecondActuation),
+	)) + "\n")
+	b.WriteString(styleMeta.Render(fmt.Sprintf(
+		"Remaps: %d custom normal, %d custom Fn (+%d stock 0x62 preserved)",
 		p.NormalCustomCount, p.MetaCustomCount, p.MetaFnActionCount,
-	)))
-	b.WriteString(styleMeta.Render("  Stored Onboard OLED Bitmap (offset 2010):\n"))
+	)) + "\n")
+	b.WriteString(styleMeta.Render("Stored Onboard OLED Bitmap (offset 2010):") + "\n")
 	b.WriteString(styleOLEDFrame.Render(p.OLEDBitmap().RenderBraille()) + "\n\n")
 }
