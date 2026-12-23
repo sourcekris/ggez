@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/sourcekris/ggez/internal/apex"
 )
@@ -14,8 +15,22 @@ func TestModelSlidersAndView(t *testing.T) {
 		Firmware:   "1.19.7",
 		LayoutName: "US (ANSI)",
 		RegionName: "US",
-	})
+	}).WithVersion("0.7.0")
+	if !strings.Contains(m.View(), "v0.7.0") {
+		t.Fatalf("expected overview to display version v0.7.0")
+	}
 
+	// Launch lands on the Overview greeting page.
+	if m.tab != tabOverview {
+		t.Fatalf("initial tab = %v, want tabOverview", m.tab)
+	}
+	if !strings.Contains(m.View(), "Welcome to ggez") {
+		t.Fatalf("Overview view missing greeting header")
+	}
+
+	// Open F1 RGB and test sliders.
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	m = next.(Model)
 	view := m.View()
 	for _, want := range []string{"█▀▀▀", "Apex Pro TKL Gen 3", "1.19.7", "US (ANSI)", "Red", "Green", "Blue", "Brightness", "Onboard Profile"} {
 		if !strings.Contains(view, want) {
@@ -24,7 +39,7 @@ func TestModelSlidersAndView(t *testing.T) {
 	}
 
 	// Move down to Green slider and verify focus cycles cleanly.
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m = next.(Model)
 	if m.focused != sliderGreen {
 		t.Fatalf("focused = %v, want sliderGreen", m.focused)
@@ -46,22 +61,22 @@ func TestModelSlidersAndView(t *testing.T) {
 	if !m.directRGB {
 		t.Fatalf("expected directRGB=true after rgbAppliedMsg")
 	}
-	if !strings.Contains(m.View(), "Direct RGB (RAM-only)") {
-		t.Fatalf("expected Direct RGB badge in view")
+	if !strings.Contains(m.View(), "Custom Color") {
+		t.Fatalf("expected Custom Color badge in view")
 	}
 }
 
 func TestModelOLEDTabAndInlineEdit(t *testing.T) {
 	m := New(nil, apex.Status{Firmware: "1.19.7"})
 
-	// Tab switches to OLED Live view.
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	// Jump to F2 OLED tab.
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyF2})
 	m = next.(Model)
 	if m.tab != tabOLED {
 		t.Fatalf("tab = %v, want tabOLED", m.tab)
 	}
 	view := m.View()
-	if !strings.Contains(view, "128×40 1-bpp") || !strings.Contains(view, "[1] Banner") {
+	if !strings.Contains(view, "128×40 monochrome") || !strings.Contains(view, "[1] Banner") {
 		t.Fatalf("OLED view missing expected elements")
 	}
 
@@ -96,7 +111,7 @@ func TestModelActuationTabAndKeymap(t *testing.T) {
 		t.Fatalf("tab = %v, want tabActuation", m.tab)
 	}
 	view := m.View()
-	for _, want := range []string{"OmniPoint 3.0", "Actuation", "Rapid Trig", "Rapid Tap", "SPACE"} {
+	for _, want := range []string{"Actuation & Switches", "Actuation", "Rapid Trig", "Rapid Tap", "SPACE"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("Actuation view missing %q", want)
 		}
@@ -172,7 +187,7 @@ func TestModelProfilesTabAndAdopt(t *testing.T) {
 	m = next.(Model)
 
 	view := m.View()
-	for _, want := range []string{"Onboard Flash", "Config 1", "CRC OK"} {
+	for _, want := range []string{"Onboard Profiles", "Config 1", "OK"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("Profiles view missing %q", want)
 		}
@@ -188,7 +203,7 @@ func TestModelProfilesTabAndAdopt(t *testing.T) {
 	// Press 's' to enter flash-save confirmation, then Esc to cancel safely.
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
 	m = next.(Model)
-	if !m.profiles.confirmSave || !strings.Contains(m.View(), "CONFIRM FLASH WRITE") {
+	if !m.profiles.confirmSave || !strings.Contains(m.View(), "SAVE TO") {
 		t.Fatalf("expected flash save confirmation banner")
 	}
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -232,7 +247,7 @@ func TestModelEventsTab(t *testing.T) {
 }
 
 func TestAllTabsFitDefault30RowTerminal(t *testing.T) {
-	m := New(nil, apex.Status{Firmware: "1.19.7", LayoutName: "US (ANSI)", RegionName: "US"})
+	m := New(nil, apex.Status{Firmware: "1.19.7", LayoutName: "US (ANSI)", RegionName: "US"}).WithVersion("0.7.0")
 	for s := uint8(0); s < apex.ProfileSlotCount; s++ {
 		m.profiles.slots[s] = &apex.OnboardProfile{
 			Slot:                 s,
@@ -251,11 +266,40 @@ func TestAllTabsFitDefault30RowTerminal(t *testing.T) {
 
 	for tab := activeTab(0); tab < tabCount; tab++ {
 		m.tab = tab
-		lines := strings.Split(m.View(), "\n")
-		if len(lines) > 28 {
-			t.Errorf("tab %d natural height = %d rows (exceeds 28-row budget)", tab, len(lines))
+		for _, helpMode := range []bool{false, true} {
+			m.showHelp = helpMode
+			v := m.View()
+			lines := strings.Split(v, "\n")
+			if len(lines) > 28 {
+				t.Errorf("tab %d (help=%v) natural height = %d rows (exceeds 28-row budget)", tab, helpMode, len(lines))
+			}
+			maxW := 0
+			for _, ln := range lines {
+				if w := lipgloss.Width(ln); w > maxW {
+					maxW = w
+				}
+			}
+			if maxW > 118 {
+				t.Errorf("tab %d (help=%v) natural width = %d cols (exceeds 118-col budget)", tab, helpMode, maxW)
+			}
+			if !helpMode {
+				t.Logf("tab %d natural size = %dx%d", tab, maxW, len(lines))
+			}
 		}
-		t.Logf("tab %d natural height = %d rows", tab, len(lines))
+	}
+	m.showHelp = false
+
+	// Verify 'h' toggles contextual help on and Esc closes it.
+	m.tab = tabRGB
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	m = next.(Model)
+	if !m.showHelp || !strings.Contains(m.View(), "Help — F1 RGB Lighting") {
+		t.Fatalf("expected 'h' to open F1 RGB help screen")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.showHelp {
+		t.Fatalf("expected Esc to close help screen")
 	}
 
 	// Verify height maximization fills a 120x30 and 150x42 terminal cleanly.

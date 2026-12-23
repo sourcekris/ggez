@@ -38,15 +38,15 @@ const (
 func (s keyScope) label(customCount int) string {
 	switch s {
 	case scopeAll:
-		return "All (68 analog)"
+		return "All Keys"
 	case scopeWASD:
-		return "WASD (4 keys)"
+		return "WASD"
 	case scopeFPS:
-		return "FPS (WASD+Spc+Shf+Ctl+R)"
+		return "FPS Cluster"
 	case scopeCustom:
-		return fmt.Sprintf("Custom (%d keys)", customCount)
+		return fmt.Sprintf("Custom (%d)", customCount)
 	default:
-		return "All"
+		return "All Keys"
 	}
 }
 
@@ -408,12 +408,12 @@ func (m Model) updateActuationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 			return m, nil
-		case "left", "h":
+		case "left":
 			if m.act.curCol > 0 {
 				m.act.curCol--
 			}
 			return m, nil
-		case "right", "l":
+		case "right":
 			if m.act.curCol < len(ansiAnalogRows[m.act.curRow])-1 {
 				m.act.curCol++
 			}
@@ -471,9 +471,9 @@ func (m Model) updateActuationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.act.applyDepthToScope(30) // 3.0 mm
 		return m, m.withAutoHUD(m.sendPrimaryActuation())
 
-	case "left", "h":
+	case "left":
 		return m.adjustActControl(-1)
-	case "right", "l":
+	case "right":
 		return m.adjustActControl(1)
 	case "[":
 		if m.act.ctrl == actCtrlProt && m.act.protDist > 0 {
@@ -602,7 +602,7 @@ func (m Model) withAutoHUD(cmd tea.Cmd) tea.Cmd {
 func (m Model) sendPrimaryActuation() tea.Cmd {
 	kb := m.kb
 	snapshot := maps.Clone(m.act.levels)
-	desc := fmt.Sprintf("Actuation %.1f mm on %s (RAM-only 0x38 0x61)",
+	desc := fmt.Sprintf("Actuation set to %.1f mm (%s)",
 		apex.MMFromLevel(m.act.curDepth), m.act.scope.label(len(m.act.custom)))
 	return func() tea.Msg {
 		if kb == nil {
@@ -620,7 +620,7 @@ func (m Model) sendReleaseMode() tea.Cmd {
 	if m.act.curRT {
 		state = "ON"
 	}
-	desc := fmt.Sprintf("Rapid Trigger %s on %s (RAM-only 0x38 0x62)",
+	desc := fmt.Sprintf("Rapid Trigger %s (%s)",
 		state, m.act.scope.label(len(m.act.custom)))
 	return func() tea.Msg {
 		if kb == nil {
@@ -634,7 +634,7 @@ func (m Model) sendReleaseMode() tea.Cmd {
 func (m Model) sendRTSensitivity() tea.Cmd {
 	kb := m.kb
 	snapshot := maps.Clone(m.act.rtSens)
-	desc := fmt.Sprintf("RT sensitivity %.1f mm on %s (RAM-only 0x38 0x65)",
+	desc := fmt.Sprintf("RT sensitivity set to %.1f mm (%s)",
 		float64(m.act.curSens)/10.0, m.act.scope.label(len(m.act.custom)))
 	return func() tea.Msg {
 		if kb == nil {
@@ -650,7 +650,7 @@ func (m Model) sendSOCD() tea.Cmd {
 	preset := m.act.socd
 	pairs := preset.pairs()
 	enabled := preset != socdOff
-	desc := fmt.Sprintf("Rapid Tap (SOCD) %s (RAM-only 0x38 0x66/67)", preset.label())
+	desc := fmt.Sprintf("Rapid Tap: %s", preset.label())
 	return func() tea.Msg {
 		if kb == nil {
 			return actAppliedMsg{desc: desc}
@@ -701,11 +701,11 @@ var (
 )
 
 func (m Model) renderActuationTab(b *strings.Builder) {
-	badge := styleModeOnboard.Render("Staged (onboard untouched)")
+	badge := styleModeOnboard.Render("Onboard Profile")
 	if m.act.live {
-		badge = styleModeDirect.Render("Live RAM Override")
+		badge = styleModeDirect.Render("Active (unsaved)")
 	}
-	b.WriteString(fmt.Sprintf("OmniPoint 3.0: %s  %s\n", badge, styleMeta.Render("68 magnetic keys (Esc/F-row/Nav fixed)")))
+	b.WriteString(styleTitle.Render("Actuation & Switches") + "  " + badge + "\n\n")
 
 	// Compact 5-row ANSI OmniPoint keymap
 	for rIdx, row := range ansiAnalogRows {
@@ -758,8 +758,8 @@ func (m Model) renderActuationTab(b *strings.Builder) {
 	b.WriteString(renderOptionRow("Rapid Trig", rtVal, !m.act.mapMode && m.act.ctrl == actCtrlRT) + "\n")
 	b.WriteString(renderFloatSlider("RT Sens", int(m.act.curSens), 1, 20, fmt.Sprintf("%.1fmm", float64(m.act.curSens)/10.0), !m.act.mapMode && m.act.ctrl == actCtrlRTSens, "#FB923C") + "\n")
 	b.WriteString(renderOptionRow("Rapid Tap", m.act.socd.label(), !m.act.mapMode && m.act.ctrl == actCtrlSOCD) + "\n")
-	b.WriteString(renderOptionRow("Protection", fmt.Sprintf("%d ms · dist %d  ([/] dist, flash-saved)", m.act.protMS, m.act.protDist), !m.act.mapMode && m.act.ctrl == actCtrlProt) + "\n")
-	b.WriteString(renderOptionRow("Load Slot", fmt.Sprintf("Config %d  (Enter to load from flash)", m.act.slot+1), !m.act.mapMode && m.act.ctrl == actCtrlSlot) + "\n\n")
+	b.WriteString(renderOptionRow("Protection", fmt.Sprintf("%d ms · dist %d  ([/] dist)", m.act.protMS, m.act.protDist), !m.act.mapMode && m.act.ctrl == actCtrlProt) + "\n")
+	b.WriteString(renderOptionRow("Load Slot", fmt.Sprintf("Config %d  (Enter to load)", m.act.slot+1), !m.act.mapMode && m.act.ctrl == actCtrlSlot) + "\n\n")
 
 	b.WriteString(styleMeta.Render("  Quick depth: [1] 0.2mm  [2] 1.0mm  [3] 1.8mm  [4] 3.0mm   •   [o] Show HUD on OLED") + "\n")
 }

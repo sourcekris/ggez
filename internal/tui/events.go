@@ -72,33 +72,41 @@ func (m Model) updateEventsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "c":
 		m.events.log = nil
-		m.statusLine = "Cleared 0xFFC1 event log"
+		m.statusLine = "Event log cleared"
 		return m, nil
 	}
 	return m, nil
 }
 
 func (m Model) renderEventsTab(b *strings.Builder) {
-	badge := styleModeOnboard.Render("0xFFC1 Offline")
+	badge := styleModeOnboard.Render("Offline")
 	if m.events.connected {
-		badge = styleModeDirect.Render("Listening on MI_04 (0xFFC1, Read-Only)")
+		badge = styleModeDirect.Render("Listening")
 	}
-	b.WriteString(fmt.Sprintf("Hardware Events: %s    %s\n\n", badge, styleMeta.Render(fmt.Sprintf("Received: %d", m.events.total))))
+	b.WriteString(styleTitle.Render("Hardware Events") + "  " + badge + "    " + styleMeta.Render(fmt.Sprintf("Received: %d", m.events.total)) + "\n\n")
 
 	if m.events.errText != "" {
 		b.WriteString(styleStatusErr.Render("  Listener note: "+m.events.errText) + "\n\n")
 	}
 
 	if len(m.events.log) == 0 {
-		b.WriteString(styleMeta.Render("  Waiting for hardware notifications from the keyboard...") + "\n")
-		b.WriteString(styleDim.Render("  Try pressing the OLED menu button, switching onboard Config 1-5 on the keyboard, or adjusting actuation via the roller.") + "\n\n")
+		b.WriteString(styleMeta.Render("  Waiting for keyboard shortcut events...") + "\n\n")
+		b.WriteString(styleTitle.Render("  Built-in SteelSeries (SS) Key Shortcuts:") + "\n")
+		b.WriteString(styleDim.Render("    SS + F9  (P)  Cycle onboard profiles   SS + I / O   Actuation + / -") + "\n")
+		b.WriteString(styleDim.Render("    SS + F10 (M)  On-the-fly macro rec     SS + T       Rapid Trigger toggle") + "\n")
+		b.WriteString(styleDim.Render("    SS + F11/F12  LED brightness - / +     SS + Q       Rapid Tap (SOCD) toggle") + "\n")
+		b.WriteString(styleDim.Render("    SS + Win      Windows key lock") + "\n\n")
 		return
 	}
 
 	kindStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8"))
 	for _, ev := range m.events.log {
 		ts := styleDim.Render(ev.Timestamp.Format("15:04:05.000"))
-		b.WriteString(fmt.Sprintf("  %s  %-15s  %s\n", ts, kindStyle.Render(ev.Kind), ev.Summary))
+		summary := ev.Summary
+		if len(summary) > 54 {
+			summary = summary[:51] + "..."
+		}
+		b.WriteString(fmt.Sprintf("  %s  %-14s  %s\n", ts, kindStyle.Render(ev.Kind), summary))
 	}
 	b.WriteString("\n")
 }

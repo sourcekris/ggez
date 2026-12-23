@@ -91,14 +91,14 @@ func (m Model) handleProfileLoaded(msg profileLoadedMsg) (tea.Model, tea.Cmd) {
 			if msg.prof.MetaToggleHID != 0 {
 				m.remap.fnKey = msg.prof.MetaToggleHID
 			}
-			m.statusLine = fmt.Sprintf("Synced Slot 1 (%q, CRC OK) into F3 Actuation — press Tab / F1-F5", msg.prof.Name)
+			m.statusLine = fmt.Sprintf("Loaded Slot 1 (%s)", msg.prof.Name)
 		}
 		return m, nil
 	}
 
 	if msg.continueAll && int(msg.slot)+1 < apex.ProfileSlotCount {
 		nextSlot := msg.slot + 1
-		m.statusLine = fmt.Sprintf("Reading onboard flash slot %d/%d...", nextSlot+1, apex.ProfileSlotCount)
+		m.statusLine = fmt.Sprintf("Reading Slot %d/%d...", nextSlot+1, apex.ProfileSlotCount)
 		return m, m.readProfileSlotCmd(nextSlot, true, false)
 	}
 
@@ -111,7 +111,9 @@ func (m Model) handleProfileLoaded(msg profileLoadedMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	m.errLine = ""
-	m.statusLine = fmt.Sprintf("Read %d/%d onboard flash slots (STM32 CRC-32 verified, read-only)", validCount, apex.ProfileSlotCount)
+	if m.tab == tabProfiles {
+		m.statusLine = fmt.Sprintf("Loaded %d/%d onboard profiles", validCount, apex.ProfileSlotCount)
+	}
 	return m, nil
 }
 
@@ -121,7 +123,7 @@ func (m Model) startReadAllProfiles() (tea.Model, tea.Cmd) {
 	}
 	m.profiles.loading = true
 	m.errLine = ""
-	m.statusLine = fmt.Sprintf("Reading onboard flash slot 1/%d...", apex.ProfileSlotCount)
+	m.statusLine = fmt.Sprintf("Reading Slot 1/%d...", apex.ProfileSlotCount)
 	return m, m.readProfileSlotCmd(0, true, false)
 }
 
@@ -349,26 +351,26 @@ func sanitizeFilename(s string) string {
 }
 
 func (m Model) renderProfilesTab(b *strings.Builder) {
-	badge := styleModeDirect.Render("Flash Inspector & Persistence")
+	badge := styleModeDirect.Render("5 Keyboard Slots")
 	if m.profiles.saving {
-		badge = styleStatusErr.Render("WRITING FLASH — DO NOT UNPLUG")
+		badge = styleStatusErr.Render("SAVING TO KEYBOARD — DO NOT UNPLUG")
 	} else if m.profiles.loading {
-		badge = styleModeOnboard.Render("Reading Flash...")
+		badge = styleModeOnboard.Render("Loading...")
 	}
-	b.WriteString(fmt.Sprintf("Onboard Flash: %s  %s\n", badge, styleMeta.Render("5 slots × 12,324B (CRC-32)")))
+	b.WriteString(styleTitle.Render("Onboard Profiles") + "  " + badge + "\n\n")
 
 	if m.profiles.confirmSave {
 		p := m.profiles.slots[m.profiles.selected]
 		name := fmt.Sprintf("Slot %d", m.profiles.selected+1)
 		if p != nil && p.Name != "" {
-			name = fmt.Sprintf("Slot %d (%q)", p.Slot+1, p.Name)
+			name = fmt.Sprintf("Slot %d (%s)", p.Slot+1, p.Name)
 		}
-		oledNote := "preserves OLED"
+		oledNote := "keeps OLED"
 		if m.profiles.confirmOLED {
-			oledNote = "+ overwrites OLED"
+			oledNote = "+ saves OLED"
 		}
 		b.WriteString(styleStatusErr.Render(fmt.Sprintf(
-			"CONFIRM FLASH WRITE to %s (%s)? [y] Flash  [n/Esc] Cancel", name, oledNote)) + "\n")
+			"SAVE TO %s (%s)? Auto-backup first. [y] Confirm  [n/Esc] Cancel", name, oledNote)) + "\n")
 	}
 
 	// 5-slot summary table
@@ -383,9 +385,9 @@ func (m Model) renderProfilesTab(b *strings.Builder) {
 		var row string
 		switch {
 		case p != nil:
-			crcBadge := styleModeDirect.Render("CRC OK")
+			healthBadge := styleModeDirect.Render("OK ")
 			if !p.Valid() {
-				crcBadge = styleStatusErr.Render("CRC BAD")
+				healthBadge = styleStatusErr.Render("ERR")
 			}
 			name := p.Name
 			if name == "" {
@@ -398,7 +400,7 @@ func (m Model) renderProfilesTab(b *strings.Builder) {
 			row = fmt.Sprintf("[%d] %-20s  %s  ACT %-9s  RT %-11s  SOCD %s",
 				i+1,
 				nameStyle.Render(fmt.Sprintf("%-20s", name)),
-				crcBadge,
+				healthBadge,
 				p.ActuationSummary(),
 				p.RapidTriggerSummary(),
 				p.RapidTapSummary(),
@@ -406,7 +408,7 @@ func (m Model) renderProfilesTab(b *strings.Builder) {
 		case errTxt != "":
 			row = fmt.Sprintf("[%d] %s", i+1, styleStatusErr.Render(errTxt))
 		default:
-			row = fmt.Sprintf("[%d] %s", i+1, styleDim.Render("(not loaded — press r to read)"))
+			row = fmt.Sprintf("[%d] %s", i+1, styleDim.Render("(not loaded — press r to refresh)"))
 		}
 		b.WriteString(cursor + row + "\n")
 	}
@@ -416,29 +418,26 @@ func (m Model) renderProfilesTab(b *strings.Builder) {
 	// Detailed inspector + stored OLED Braille preview for selected slot
 	p := m.profiles.slots[m.profiles.selected]
 	if p == nil {
-		b.WriteString(styleMeta.Render("  Press [r] to read all 5 slots from onboard flash (100% read-only).") + "\n\n")
+		b.WriteString(styleMeta.Render("  Press [r] to load onboard profiles from the keyboard.") + "\n\n")
 		return
 	}
 
-	crcState := "VALID"
-	if !p.ValidCRC() {
-		crcState = fmt.Sprintf("MISMATCH (calc 0x%08X)", p.ComputedCRC)
-	}
 	protDist := byte(0)
 	if d, ok := p.ProtectionDistance[0x1A]; ok {
 		protDist = d
 	}
 
-	b.WriteString(fmt.Sprintf("%s  Schema %d/%d • CRC 0x%08X (%s)\n",
-		styleTitle.Render(fmt.Sprintf("Slot %d (%s)", p.Slot+1, p.Name)),
-		p.Schema, p.DeviceSchema, p.StoredCRC, crcState,
-	))
+	slotHeader := styleTitle.Render(fmt.Sprintf("Slot %d — %s", p.Slot+1, p.Name))
+	if !p.Valid() {
+		slotHeader += "  " + styleStatusErr.Render(fmt.Sprintf("(CRC mismatch: 0x%08X != 0x%08X)", p.StoredCRC, p.ComputedCRC))
+	}
+	b.WriteString(slotHeader + "\n")
 	b.WriteString(styleMeta.Render(fmt.Sprintf(
-		"Fn: %s • Prot: %dms/d%d • Dual: %d • Remaps: %d norm, %d Fn (+%d stock)",
+		"Fn: %s • Protection: %dms (dist %d) • Dual Act: %d • Remaps: %d",
 		apex.KeyName(p.MetaToggleHID),
 		p.ProtectionDurationMS, protDist,
 		len(p.SecondActuation),
-		p.NormalCustomCount, p.MetaCustomCount, p.MetaFnActionCount,
+		p.NormalCustomCount+p.MetaCustomCount,
 	)) + "\n")
 	b.WriteString(styleOLEDFrame.Render(p.OLEDBitmap().RenderBraille()) + "\n")
 }

@@ -106,14 +106,14 @@ func (m Model) startReadRemapLayer(layer apex.MappingLayer) (tea.Model, tea.Cmd)
 	}
 	m.remap.loading = true
 	m.errLine = ""
-	m.statusLine = fmt.Sprintf("Reading %s layer bindings via 0xB6...", layer)
+	m.statusLine = fmt.Sprintf("Loading %s layer bindings...", layer)
 	return m, m.readRemapLayerCmd(layer)
 }
 
 func (m Model) handleRemapLoaded(msg remapLoadedMsg) (tea.Model, tea.Cmd) {
 	m.remap.loading = false
 	if msg.err != nil {
-		m.errLine = fmt.Sprintf("Read %s mappings failed: %v", msg.layer, msg.err)
+		m.errLine = fmt.Sprintf("Read %s bindings failed: %v", msg.layer, msg.err)
 		return m, nil
 	}
 	m.errLine = ""
@@ -123,8 +123,9 @@ func (m Model) handleRemapLoaded(msg remapLoadedMsg) (tea.Model, tea.Cmd) {
 	if m.remap.selected >= len(entries) && len(entries) > 0 {
 		m.remap.selected = len(entries) - 1
 	}
-	m.statusLine = fmt.Sprintf("Read %d keys from %s layer (%d custom remaps)",
-		len(msg.bindings), msg.layer, len(entries))
+	if m.tab == tabRemap {
+		m.statusLine = fmt.Sprintf("Loaded %s layer (%d custom remaps)", msg.layer, len(entries))
+	}
 	return m, nil
 }
 
@@ -252,7 +253,7 @@ func (m Model) handleRemapInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.remap.fnKey = code
 			kb := m.kb
-			desc := fmt.Sprintf("Set Fn trigger key to %s (0x%02X, RAM-only 0x35)", apex.KeyName(code), code)
+			desc := fmt.Sprintf("Fn key set to %s", apex.KeyName(code))
 			return m, func() tea.Msg {
 				if kb == nil {
 					return remapAppliedMsg{layer: apex.LayerMeta, desc: desc}
@@ -292,7 +293,7 @@ func (m Model) handleRemapInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.remap.layers[layer] = make(map[byte]apex.Binding)
 		}
 		m.remap.layers[layer][srcHID] = bind
-		desc := fmt.Sprintf("Remapped %s -> %s on %s layer (RAM-only 0x36)", apex.KeyName(srcHID), bind.Summary(), layer)
+		desc := fmt.Sprintf("Remapped %s → %s (%s layer)", apex.KeyName(srcHID), bind.Summary(), layer)
 		return m, m.writeRemapLayerCmd(layer, desc)
 	}
 	return m, nil
@@ -311,11 +312,11 @@ func (m Model) writeRemapLayerCmd(layer apex.MappingLayer, desc string) tea.Cmd 
 }
 
 func (m Model) renderRemapTab(b *strings.Builder) {
-	status := styleModeDirect.Render("Live RAM Bindings (0x36 / 0xB6)")
+	status := styleModeDirect.Render("Active")
 	if m.remap.loading {
-		status = styleModeOnboard.Render("Reading 0xB6...")
+		status = styleModeOnboard.Render("Loading...")
 	}
-	b.WriteString(fmt.Sprintf("Key Remapping: %s    %s\n\n", status, styleMeta.Render(fmt.Sprintf("Fn Trigger [f]: %s (0x%02X)", apex.KeyName(m.remap.fnKey), m.remap.fnKey))))
+	b.WriteString(styleTitle.Render("Key Remapping") + "  " + status + "    " + styleMeta.Render(fmt.Sprintf("Fn Key [f]: %s", apex.KeyName(m.remap.fnKey))) + "\n\n")
 
 	// Layer chips
 	layers := []struct {
@@ -347,7 +348,7 @@ func (m Model) renderRemapTab(b *strings.Builder) {
 	}
 
 	if !m.remap.loaded[m.remap.layer] && m.kb != nil {
-		b.WriteString(styleMeta.Render("  Press [r] to read current bindings from keyboard RAM via 0xB6.") + "\n\n")
+		b.WriteString(styleMeta.Render("  Press [r] to load current bindings from the keyboard.") + "\n\n")
 		return
 	}
 
@@ -382,8 +383,8 @@ func (m Model) renderRemapTab(b *strings.Builder) {
 	if m.remap.layer == apex.LayerMeta {
 		stock := m.remap.stockFnKeys()
 		if len(stock) > 0 {
-			b.WriteString(styleMeta.Render(fmt.Sprintf("  Preserved stock 0x62 Fn shortcuts (%d): %s", len(stock), strings.Join(stock, ", "))) + "\n")
+			b.WriteString(styleMeta.Render(fmt.Sprintf("  Built-in Fn shortcuts preserved (%d): %s", len(stock), strings.Join(stock, ", "))) + "\n")
 		}
 	}
-	b.WriteString(styleMeta.Render("  Actions: [a] Add/Edit remap  •  [d] Reset selected  •  [f] Fn key  •  Save permanently in F4 Profiles") + "\n\n")
+	b.WriteString(styleMeta.Render("  [a] Add/Edit • [d] Reset • [f] Fn key • Save in F4 Profiles") + "\n\n")
 }

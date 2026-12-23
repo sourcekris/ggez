@@ -21,7 +21,8 @@ const (
 type activeTab int
 
 const (
-	tabRGB activeTab = iota
+	tabOverview activeTab = iota
+	tabRGB
 	tabOLED
 	tabActuation
 	tabProfiles
@@ -112,9 +113,12 @@ type clockTickMsg time.Time
 
 // Model is the Bubble Tea state for ggez.
 type Model struct {
-	kb     *apex.Keyboard
-	status apex.Status
-	tab    activeTab
+	kb             *apex.Keyboard
+	status         apex.Status
+	version        string
+	tab            activeTab
+	showHelp       bool
+	overviewCursor int
 
 	// RGB tab state
 	focused    sliderIdx
@@ -162,7 +166,7 @@ func New(kb *apex.Keyboard, st apex.Status) Model {
 	return Model{
 		kb:            kb,
 		status:        st,
-		tab:           tabRGB,
+		tab:           tabOverview,
 		focused:       sliderRed,
 		r:             255,
 		g:             0,
@@ -175,8 +179,14 @@ func New(kb *apex.Keyboard, st apex.Status) Model {
 		act:           newActState(),
 		profiles:      newProfilesState(),
 		remap:         newRemapState(),
-		statusLine:    "Connected (onboard settings untouched) — press Tab / F1-F6 to switch views",
+		statusLine:    "Ready — press 1-6 or F1-F6 to open a section, or h for help",
 	}
+}
+
+// WithVersion sets the ggez version string displayed on the Overview page.
+func (m Model) WithVersion(v string) Model {
+	m.version = v
+	return m
 }
 
 func (m Model) Init() tea.Cmd {
@@ -243,8 +253,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.errLine = ""
 		m.directRGB = true
-		m.statusLine = fmt.Sprintf("RGB applied %s (%d%% brightness, %d LEDs)",
-			msg.color.Hex(), m.brightness, len(apex.AddressableLEDs))
+		m.statusLine = fmt.Sprintf("Color set to %s (%d%% brightness)", msg.color.Hex(), m.brightness)
 		if m.rgbDirty {
 			return m.scheduleRGBSend()
 		}
@@ -260,7 +269,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.errLine = ""
 		m.directRGB = false
-		m.statusLine = "Restored onboard RGB lighting (0x41)"
+		m.statusLine = "Restored onboard keyboard lighting"
 		return m, nil
 
 	case oledAppliedMsg:
@@ -270,7 +279,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.errLine = ""
 		m.oledLive = true
-		m.statusLine = fmt.Sprintf("OLED updated: %s (RAM-only 0x1F 0x81)", msg.desc)
+		m.statusLine = fmt.Sprintf("OLED set to %s", msg.desc)
 		return m, nil
 
 	case oledClearedMsg:
@@ -281,7 +290,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.errLine = ""
 		m.oledLive = false
 		m.oledClockOn = false
-		m.statusLine = "Restored firmware OLED display (0x1F 0x82)"
+		m.statusLine = "Restored default OLED display"
 		return m, nil
 
 	case actAppliedMsg:
@@ -301,7 +310,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.errLine = ""
 		m.act.live = false
-		m.statusLine = fmt.Sprintf("Loaded onboard Config %d from flash (0xB2 0x%02X)", msg.slot+1, msg.slot)
+		m.statusLine = fmt.Sprintf("Loaded Config %d from keyboard", msg.slot+1)
 		return m, nil
 
 	case profileLoadedMsg:
@@ -314,9 +323,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.errLine = ""
 		if len(msg.paths) == 1 {
-			m.statusLine = fmt.Sprintf("Saved verified backup: %s", msg.paths[0])
+			m.statusLine = fmt.Sprintf("Backup saved: %s", msg.paths[0])
 		} else {
-			m.statusLine = fmt.Sprintf("Saved %d verified slot backups into backups/", len(msg.paths))
+			m.statusLine = fmt.Sprintf("Saved %d profile backups to backups/", len(msg.paths))
 		}
 		return m, nil
 
@@ -326,7 +335,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.errLine = ""
-		m.statusLine = fmt.Sprintf("Exported declarative JSON config: %s", msg.path)
+		m.statusLine = fmt.Sprintf("Exported JSON: %s", msg.path)
 		return m, nil
 
 	case hwEventMsg:
@@ -340,16 +349,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case profileSavedMsg:
 		m.profiles.saving = false
 		if msg.err != nil {
-			m.errLine = fmt.Sprintf("Flash save failed: %v", msg.err)
+			m.errLine = fmt.Sprintf("Save failed: %v", msg.err)
 			if msg.backupPath != "" {
-				m.statusLine = fmt.Sprintf("Pre-write backup preserved at %s", msg.backupPath)
+				m.statusLine = fmt.Sprintf("Backup preserved: %s", msg.backupPath)
 			}
 			return m, nil
 		}
 		m.errLine = ""
 		m.profiles.slots[msg.slot] = msg.prof
-		m.statusLine = fmt.Sprintf("Flashed & verified Slot %d (CRC 0x%08X OK; backup %s)",
-			msg.slot+1, msg.prof.StoredCRC, msg.backupPath)
+		m.statusLine = fmt.Sprintf("Saved & verified Slot %d (%s)", msg.slot+1, msg.prof.Name)
 		return m, nil
 
 	case remapLoadedMsg:
@@ -408,7 +416,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
-		// Handle inline text inputs before global hotkeys.
+		// Handle inline text inputs and confirmations before global hotkeys.
 		if m.tab == tabOLED && m.oledEditing {
 			return m.handleOLEDTextInput(msg)
 		}
@@ -419,66 +427,80 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateProfilesKey(msg)
 		}
 
-		// Global keys (outside text edit mode).
-		switch msg.String() {
-		case "q":
-			return m, tea.Quit
-		case "tab":
-			m.act.mapMode = false
-			m.tab = (m.tab + 1) % tabCount
-			if m.tab == tabProfiles && !m.profiles.loaded && !m.profiles.loading && m.kb != nil {
-				return m.startReadAllProfiles()
+		// When the contextual help overlay is open, h/?/Esc closes it cleanly;
+		// tab/F1-F6 still navigate directly.
+		if m.showHelp {
+			switch msg.String() {
+			case "h", "?", "esc":
+				m.showHelp = false
+				return m, nil
+			case "q":
+				return m, tea.Quit
+			case "tab":
+				return m.switchTab((m.tab + 1) % tabCount)
+			case "shift+tab":
+				next := m.tab - 1
+				if m.tab == 0 {
+					next = tabCount - 1
+				}
+				return m.switchTab(next)
+			case "f1":
+				return m.switchTab(tabRGB)
+			case "f2":
+				return m.switchTab(tabOLED)
+			case "f3":
+				return m.switchTab(tabActuation)
+			case "f4":
+				return m.switchTab(tabProfiles)
+			case "f5":
+				return m.switchTab(tabRemap)
+			case "f6":
+				return m.switchTab(tabEvents)
 			}
-			if m.tab == tabRemap && !m.remap.loaded[m.remap.layer] && !m.remap.loading && m.kb != nil {
-				return m.startReadRemapLayer(m.remap.layer)
-			}
-			return m, nil
-		case "shift+tab":
-			m.act.mapMode = false
-			if m.tab == 0 {
-				m.tab = tabCount - 1
-			} else {
-				m.tab--
-			}
-			if m.tab == tabProfiles && !m.profiles.loaded && !m.profiles.loading && m.kb != nil {
-				return m.startReadAllProfiles()
-			}
-			if m.tab == tabRemap && !m.remap.loaded[m.remap.layer] && !m.remap.loading && m.kb != nil {
-				return m.startReadRemapLayer(m.remap.layer)
-			}
-			return m, nil
-		case "f1":
-			m.act.mapMode = false
-			m.tab = tabRGB
-			return m, nil
-		case "f2":
-			m.act.mapMode = false
-			m.tab = tabOLED
-			return m, nil
-		case "f3":
-			m.tab = tabActuation
-			return m, nil
-		case "f4":
-			m.act.mapMode = false
-			m.tab = tabProfiles
-			if !m.profiles.loaded && !m.profiles.loading && m.kb != nil {
-				return m.startReadAllProfiles()
-			}
-			return m, nil
-		case "f5":
-			m.act.mapMode = false
-			m.tab = tabRemap
-			if !m.remap.loaded[m.remap.layer] && !m.remap.loading && m.kb != nil {
-				return m.startReadRemapLayer(m.remap.layer)
-			}
-			return m, nil
-		case "f6":
-			m.act.mapMode = false
-			m.tab = tabEvents
 			return m, nil
 		}
 
+		// Global keys (outside text edit / help modes).
+		switch msg.String() {
+		case "q":
+			return m, tea.Quit
+		case "h", "?":
+			m.act.mapMode = false
+			m.showHelp = true
+			return m, nil
+		case "esc":
+			if m.tab == tabActuation && m.act.mapMode {
+				return m.updateActuationKey(msg)
+			}
+			if m.tab != tabOverview {
+				return m.switchTab(tabOverview)
+			}
+			return m, nil
+		case "tab":
+			return m.switchTab((m.tab + 1) % tabCount)
+		case "shift+tab":
+			next := m.tab - 1
+			if m.tab == 0 {
+				next = tabCount - 1
+			}
+			return m.switchTab(next)
+		case "f1":
+			return m.switchTab(tabRGB)
+		case "f2":
+			return m.switchTab(tabOLED)
+		case "f3":
+			return m.switchTab(tabActuation)
+		case "f4":
+			return m.switchTab(tabProfiles)
+		case "f5":
+			return m.switchTab(tabRemap)
+		case "f6":
+			return m.switchTab(tabEvents)
+		}
+
 		switch m.tab {
+		case tabOverview:
+			return m.updateOverviewKey(msg)
 		case tabRGB:
 			return m.updateRGBKey(msg)
 		case tabOLED:
@@ -497,6 +519,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) switchTab(next activeTab) (tea.Model, tea.Cmd) {
+	m.showHelp = false
+	if next != m.tab {
+		m.act.mapMode = false
+		m.tab = next
+		if !m.profiles.saving && !m.profiles.loading && !m.remap.loading {
+			m.statusLine = ""
+			m.errLine = ""
+		}
+	}
+	if m.tab == tabProfiles && !m.profiles.loaded && !m.profiles.loading && m.kb != nil {
+		return m.startReadAllProfiles()
+	}
+	if m.tab == tabRemap && !m.remap.loaded[m.remap.layer] && !m.remap.loading && m.kb != nil {
+		return m.startReadRemapLayer(m.remap.layer)
+	}
+	return m, nil
+}
+
 func (m Model) updateRGBKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "up", "k":
@@ -511,11 +552,11 @@ func (m Model) updateRGBKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.focused = (m.focused + 1) % sliderCount
 		return m, nil
 
-	case "left", "h":
+	case "left":
 		m.adjustFocused(-5)
 		return m.scheduleRGBSend()
 
-	case "right", "l":
+	case "right":
 		m.adjustFocused(5)
 		return m.scheduleRGBSend()
 
@@ -577,7 +618,7 @@ func (m Model) updateOLEDKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "6":
 		return m.applyOLEDMode(oledHUD)
 
-	case "left", "h":
+	case "left":
 		if m.oledMode == 0 {
 			m.oledMode = oledModeCount - 1
 		} else {
@@ -585,7 +626,7 @@ func (m Model) updateOLEDKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.applyOLEDMode(m.oledMode)
 
-	case "right", "l":
+	case "right":
 		m.oledMode = (m.oledMode + 1) % oledModeCount
 		return m.applyOLEDMode(m.oledMode)
 
@@ -915,6 +956,7 @@ func (m Model) renderSidebar(innerHeight int) string {
 		tab   activeTab
 		label string
 	}{
+		{tabOverview, "Overview"},
 		{tabRGB, "F1 RGB"},
 		{tabOLED, "F2 OLED"},
 		{tabActuation, "F3 Actuation"},
@@ -935,25 +977,25 @@ func (m Model) renderSidebar(innerHeight int) string {
 
 	rgbState := styleModeOnboard.Render("Onboard")
 	if m.directRGB {
-		rgbState = styleModeDirect.Render("Direct")
+		rgbState = styleModeDirect.Render("Custom")
 	}
-	oledState := styleModeOnboard.Render("Firmware")
+	oledState := styleModeOnboard.Render("Default")
 	if m.oledLive {
 		if m.oledClockOn {
-			oledState = styleModeDirect.Render("Clock 1Hz")
+			oledState = styleModeDirect.Render("Clock")
 		} else if m.oledMode == oledHUD {
-			oledState = styleModeDirect.Render("HUD Live")
+			oledState = styleModeDirect.Render("HUD")
 		} else {
-			oledState = styleModeDirect.Render("Live RAM")
+			oledState = styleModeDirect.Render("Custom")
 		}
 	}
-	actState := styleModeOnboard.Render("Flash")
+	actState := styleModeOnboard.Render("Saved")
 	if m.act.live {
-		actState = styleModeDirect.Render("RAM Live")
+		actState = styleModeDirect.Render("Custom")
 	}
 	evState := styleDim.Render("Offline")
 	if m.events.connected {
-		evState = styleModeDirect.Render("0xFFC1 OK")
+		evState = styleModeDirect.Render("Live")
 	}
 
 	var bottom strings.Builder
@@ -977,31 +1019,43 @@ func (m Model) renderSidebar(innerHeight int) string {
 func (m Model) View() string {
 	var b strings.Builder
 
-	switch m.tab {
-	case tabRGB:
-		m.renderRGBTab(&b)
-	case tabOLED:
-		m.renderOLEDTab(&b)
-	case tabActuation:
-		m.renderActuationTab(&b)
-	case tabProfiles:
-		m.renderProfilesTab(&b)
-	case tabRemap:
-		m.renderRemapTab(&b)
-	case tabEvents:
-		m.renderEventsTab(&b)
+	if m.showHelp {
+		m.renderHelpView(&b)
+	} else {
+		switch m.tab {
+		case tabOverview:
+			m.renderOverviewTab(&b)
+		case tabRGB:
+			m.renderRGBTab(&b)
+		case tabOLED:
+			m.renderOLEDTab(&b)
+		case tabActuation:
+			m.renderActuationTab(&b)
+		case tabProfiles:
+			m.renderProfilesTab(&b)
+		case tabRemap:
+			m.renderRemapTab(&b)
+		case tabEvents:
+			m.renderEventsTab(&b)
+		}
 	}
 
 	mainBody := strings.TrimRight(b.String(), "\n")
+	maxStatusW := 78
+	if m.width > 36 {
+		maxStatusW = m.width - 33
+	}
 	var statusFooter string
 	if m.errLine != "" {
-		statusFooter = styleStatusErr.Render("Error: " + m.errLine)
+		statusFooter = styleStatusErr.Render(truncateText("Error: "+m.errLine, maxStatusW))
+	} else if m.statusLine != "" {
+		statusFooter = styleStatusOK.Render(truncateText(m.statusLine, maxStatusW))
 	} else {
-		statusFooter = styleStatusOK.Render(m.statusLine)
+		statusFooter = " "
 	}
 
-	// Minimum inner height needed for the taller of the sidebar (18 rows) and main content.
-	const sidebarMinInnerH = 18
+	// Minimum inner height needed for the taller of the sidebar (19 rows) and main content.
+	const sidebarMinInnerH = 19
 	mainMinInnerH := lipgloss.Height(mainBody) + 1 + lipgloss.Height(statusFooter)
 	innerH := max(sidebarMinInnerH, mainMinInnerH)
 
@@ -1032,58 +1086,59 @@ func (m Model) View() string {
 	body := lipgloss.JoinHorizontal(lipgloss.Top, sidebar, " ", mainCard)
 
 	var help string
-	switch m.tab {
-	case tabRGB:
-		help = styleDim.Render(
-			" Tab/F1-F6 nav • ↑/↓ slider • ←/→ ±5 • [/] ±1 • 1-7/0 presets • r restore RGB • q quit",
-		)
-	case tabOLED:
-		if m.oledEditing {
-			help = styleDim.Render(
-				" Type ASCII (| = 2 lines) • Backspace delete • Enter send to OLED • Esc cancel",
-			)
-		} else {
-			help = styleDim.Render(
-				" Tab/F1-F6 nav • 1-6/←→ modes • e edit text • s scale • i invert • r restore OLED • q quit",
-			)
+	if m.showHelp {
+		help = styleDim.Render(" h / Esc close help • Tab/F1-F6 switch page • q quit")
+	} else {
+		switch m.tab {
+		case tabOverview:
+			help = styleDim.Render(" 1-6 / F1-F6 / Enter open • ↑/↓ select • h help • q quit")
+		case tabRGB:
+			help = styleDim.Render(" Tab/F1-F6 • ↑/↓ slider • ←/→ ±5 • 1-7/0 presets • r restore • h help • q quit")
+		case tabOLED:
+			if m.oledEditing {
+				help = styleDim.Render(" Type ASCII (| = 2 lines) • Backspace delete • Enter apply • Esc cancel")
+			} else {
+				help = styleDim.Render(" Tab/F1-F6 • 1-6 modes • e text • s scale • i invert • r restore • h help • q quit")
+			}
+		case tabActuation:
+			if m.act.mapMode {
+				help = styleDim.Render(" Arrows move cursor • Space toggle key • c clear • Enter/Esc done")
+			} else {
+				help = styleDim.Render(" Tab/F1-F6 • ↑/↓ select • ←/→ adjust • m keys • o HUD • h help • q quit")
+			}
+		case tabProfiles:
+			help = styleDim.Render(" Tab/F1-F6 • ↑/↓ slot • Enter load • s/S save • e JSON • b backup • h help • q quit")
+		case tabRemap:
+			if m.remap.editing {
+				help = styleDim.Render(" Type <key>=<target> (e.g. caps=esc, p=media:play) • Enter apply • Esc cancel")
+			} else {
+				help = styleDim.Render(" Tab/F1-F6 • 1-3 layer • a add/edit • d reset • f Fn key • h help • q quit")
+			}
+		case tabEvents:
+			help = styleDim.Render(" Tab/F1-F6 • c clear log • Esc overview • h help • q quit")
 		}
-	case tabActuation:
-		if m.act.mapMode {
-			help = styleDim.Render(
-				" Arrows move keymap cursor • Space toggle key • c clear selection • Enter/Esc done",
-			)
-		} else {
-			help = styleDim.Render(
-				" Tab/F1-F6 nav • ↑/↓ select • ←/→ adjust • m pick keys • o OLED HUD • 1-4 depth • q quit",
-			)
-		}
-	case tabProfiles:
-		help = styleDim.Render(
-			" Tab/F1-F6 • ↑/↓/1-5 slot • Enter adopt • s/S flash save • e JSON • b/B backup • r refresh • q quit",
-		)
-	case tabRemap:
-		if m.remap.editing {
-			help = styleDim.Render(
-				" Type <key>=<target> (e.g. caps=esc, caps=ctrl+a, w=media:play) • Enter apply • Esc cancel",
-			)
-		} else {
-			help = styleDim.Render(
-				" Tab/F1-F6 • 1-3 layer • a add/edit remap • d reset selected • f Fn key • r refresh • q quit",
-			)
-		}
-	case tabEvents:
-		help = styleDim.Render(
-			" Tab/F1-F6 nav • c clear log • listening read-only on 0xFFC1 (MI_04) • q quit",
-		)
 	}
 	return body + "\n" + help
+}
+
+func truncateText(s string, maxChars int) string {
+	if maxChars < 10 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= maxChars {
+		return s
+	}
+	return string(r[:maxChars-3]) + "..."
 }
 
 func (m Model) renderRGBTab(b *strings.Builder) {
 	modeLabel := styleModeOnboard.Render("Onboard Profile")
 	if m.directRGB {
-		modeLabel = styleModeDirect.Render("Direct RGB (RAM-only)")
+		modeLabel = styleModeDirect.Render("Custom Color")
 	}
+	b.WriteString(styleTitle.Render("RGB Settings") + "  " + modeLabel + "\n\n")
+
 	out := m.outputColor()
 	swatch := lipgloss.NewStyle().
 		Background(lipgloss.Color(out.Hex())).
@@ -1091,7 +1146,6 @@ func (m Model) renderRGBTab(b *strings.Builder) {
 		Render("        ")
 
 	colorText := fmt.Sprintf("%s  (output %s @ %d%%)", m.rawColor().Hex(), out.Hex(), m.brightness)
-	b.WriteString(fmt.Sprintf("Mode: %s\n", modeLabel))
 	b.WriteString(fmt.Sprintf("Preview: %s  %s\n\n", swatch, styleMeta.Render(colorText)))
 
 	b.WriteString(renderSlider("Red", m.r, 255, "", m.focused == sliderRed, "#EF4444") + "\n")
@@ -1112,18 +1166,18 @@ func (m Model) renderRGBTab(b *strings.Builder) {
 }
 
 func (m Model) renderOLEDTab(b *strings.Builder) {
-	oledStatus := styleModeOnboard.Render("Firmware / Onboard")
+	oledStatus := styleModeOnboard.Render("Default")
 	if m.oledLive {
 		switch {
 		case m.oledClockOn:
-			oledStatus = styleModeDirect.Render("Live Clock (RAM-only, 1 Hz)")
+			oledStatus = styleModeDirect.Render("Live Clock")
 		case m.oledMode == oledHUD:
-			oledStatus = styleModeDirect.Render("Status HUD (auto-syncs with F3 Actuation)")
+			oledStatus = styleModeDirect.Render("Status HUD (auto-syncs with F3)")
 		default:
-			oledStatus = styleModeDirect.Render("Live Frame (RAM-only)")
+			oledStatus = styleModeDirect.Render("Custom Display")
 		}
 	}
-	b.WriteString(fmt.Sprintf("OLED: %s    %s\n", oledStatus, styleMeta.Render("128×40 1-bpp (64×10 Braille 1:1)")))
+	b.WriteString(styleTitle.Render("OLED Display") + "  " + oledStatus + "    " + styleMeta.Render("128×40 monochrome") + "\n\n")
 
 	// 1:1 Braille preview of the exact 128x40 pixel buffer
 	bmp := m.currentOLEDBitmap()
@@ -1197,8 +1251,8 @@ func renderSlider(label string, val, maxVal int, unit string, focused bool, acce
 
 // Run starts the interactive Bubble Tea program and optionally streams live
 // 0xFFC1 hardware notifications in the background.
-func Run(kb *apex.Keyboard, st apex.Status) error {
-	m := New(kb, st)
+func Run(kb *apex.Keyboard, st apex.Status, version string) error {
+	m := New(kb, st).WithVersion(version)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

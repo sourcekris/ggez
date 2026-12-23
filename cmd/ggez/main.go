@@ -24,7 +24,7 @@ import (
 	"github.com/sourcekris/ggez/internal/tui"
 )
 
-var version = "0.5.0"
+var version = "0.7.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -97,7 +97,7 @@ func runTUI() error {
 	if err != nil {
 		st = apex.Status{HID: kb.HIDInfo()}
 	}
-	return tui.Run(kb, st)
+	return tui.Run(kb, st, version)
 }
 
 func runInfo() error {

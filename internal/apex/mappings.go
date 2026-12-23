@@ -241,10 +241,7 @@ func (b Binding) Summary() string {
 		}
 		return fmt.Sprintf("Consumer 0x%04X", usage)
 	case FnFirmwareMeta:
-		if b.Codes[1] != 0 {
-			return fmt.Sprintf("Firmware Fn %d.%d", b.Codes[1], b.Codes[0])
-		}
-		return fmt.Sprintf("Firmware Fn %d", b.Codes[0])
+		return firmwareMetaName(b.Codes[0], b.Codes[1])
 	case FnMacro:
 		return fmt.Sprintf("Macro #%d", b.Codes[0])
 	case FnExternal:
@@ -267,6 +264,33 @@ func (b Binding) Summary() string {
 		return "Mouse Pan Right"
 	default:
 		return fmt.Sprintf("Fn 0x%02X (%02X %02X %02X %02X)", b.Function, b.Codes[0], b.Codes[1], b.Codes[2], b.Codes[3])
+	}
+}
+
+func firmwareMetaName(id, page byte) string {
+	switch {
+	case id == 1 && page == 0:
+		return "FW: Profile Switch"
+	case id == 2 && page == 1:
+		return "FW: Macro Record"
+	case id == 3 && page == 1:
+		return "FW: Brightness -"
+	case id == 4 && page == 1:
+		return "FW: Brightness +"
+	case id == 5 && page == 0:
+		return "FW: Win Lock"
+	case id == 6 && page == 0:
+		return "FW: Actuation -"
+	case id == 7 && page == 0:
+		return "FW: Actuation +"
+	case id == 8 && page == 0:
+		return "FW: Rapid Trigger"
+	case id == 10 && page == 0:
+		return "FW: Rapid Tap"
+	case page != 0:
+		return fmt.Sprintf("Firmware Fn %d.%d", page, id)
+	default:
+		return fmt.Sprintf("Firmware Fn %d", id)
 	}
 }
 
