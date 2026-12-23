@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ const (
 	tabActuation
 	tabProfiles
 	tabRemap
+	tabEvents
 	tabCount
 )
 
@@ -143,6 +145,10 @@ type Model struct {
 	// Remap tab state (3-layer key remapping)
 	remap remapState
 
+	// Live 0xFFC1 hardware events state
+	events  eventsState
+	eventCh <-chan apex.Event
+
 	statusLine string
 	errLine    string
 	width      int
@@ -169,16 +175,20 @@ func New(kb *apex.Keyboard, st apex.Status) Model {
 		act:           newActState(),
 		profiles:      newProfilesState(),
 		remap:         newRemapState(),
-		statusLine:    "Connected (onboard settings untouched) — press Tab / F1-F5 to switch views",
+		statusLine:    "Connected (onboard settings untouched) — press Tab / F1-F6 to switch views",
 	}
 }
 
 func (m Model) Init() tea.Cmd {
-	if m.kb == nil {
-		return nil
+	var cmds []tea.Cmd
+	if m.kb != nil {
+		// Silently read Slot 0 (Config 1) in the background to seed real stored settings.
+		cmds = append(cmds, m.readProfileSlotCmd(0, false, true))
 	}
-	// Silently read Slot 0 (Config 1) in the background to seed real stored settings.
-	return m.readProfileSlotCmd(0, false, true)
+	if m.eventCh != nil {
+		cmds = append(cmds, waitNextEventCmd(m.eventCh))
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m Model) rawColor() apex.Color {
@@ -309,6 +319,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusLine = fmt.Sprintf("Saved %d verified slot backups into backups/", len(msg.paths))
 		}
 		return m, nil
+
+	case profileJSONExportMsg:
+		if msg.err != nil {
+			m.errLine = fmt.Sprintf("JSON export failed: %v", msg.err)
+			return m, nil
+		}
+		m.errLine = ""
+		m.statusLine = fmt.Sprintf("Exported declarative JSON config: %s", msg.path)
+		return m, nil
+
+	case hwEventMsg:
+		if msg.err != nil {
+			m.events.errText = msg.err.Error()
+			return m, nil
+		}
+		m.events.record(msg.ev)
+		return m, waitNextEventCmd(m.eventCh)
 
 	case profileSavedMsg:
 		m.profiles.saving = false
@@ -445,6 +472,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.startReadRemapLayer(m.remap.layer)
 			}
 			return m, nil
+		case "f6":
+			m.act.mapMode = false
+			m.tab = tabEvents
+			return m, nil
 		}
 
 		switch m.tab {
@@ -458,6 +489,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateProfilesKey(msg)
 		case tabRemap:
 			return m.updateRemapKey(msg)
+		case tabEvents:
+			return m.updateEventsKey(msg)
 		}
 	}
 
@@ -754,16 +787,28 @@ func scaleLabel(s int) string {
 }
 
 var (
+	styleSidebar = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#374151")).
+			Padding(0, 1).
+			Width(24)
+
 	styleBox = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("#4B5563")).
-			Padding(1, 2)
+			Padding(0, 2)
 
-	styleBrand = lipgloss.NewStyle().
+	styleLogoTop = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color("#111827")).
-			Background(lipgloss.Color("#F97316")).
-			Padding(0, 1)
+			Foreground(lipgloss.Color("#FB923C"))
+
+	styleLogoMid = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#F97316"))
+
+	styleLogoBot = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#EA580C"))
 
 	styleTitle = lipgloss.NewStyle().
 			Bold(true).
@@ -776,11 +821,12 @@ var (
 			Bold(true).
 			Foreground(lipgloss.Color("#111827")).
 			Background(lipgloss.Color("#38BDF8")).
+			Width(22).
 			Padding(0, 1)
 
 	styleTabInactive = lipgloss.NewStyle().
 				Foreground(lipgloss.Color("#D1D5DB")).
-				Background(lipgloss.Color("#1F2937")).
+				Width(22).
 				Padding(0, 1)
 
 	styleTabMuted = lipgloss.NewStyle().
@@ -843,46 +889,93 @@ var (
 			Padding(0, 1)
 )
 
-func (m Model) View() string {
-	var b strings.Builder
-
+func (m Model) renderSidebar(innerHeight int) string {
 	fw := m.status.Firmware
 	if fw == "" {
 		fw = "unknown"
 	}
 	layout := m.status.LayoutName
 	if layout == "" {
-		layout = "unknown"
-	}
-	region := m.status.RegionName
-	if region == "" {
-		region = "unknown"
+		layout = "US"
 	}
 
-	header := styleBrand.Render("ggez") + "  " +
-		styleTitle.Render("Apex Pro TKL Gen 3") + "  " +
-		styleMeta.Render(fmt.Sprintf("1038:1642  •  FW %s  •  %s  •  %s", fw, layout, region))
-	b.WriteString(header + "\n")
+	var top strings.Builder
+	top.WriteString(" " + styleLogoTop.Render("█▀▀▀ █▀▀▀ █▀▀▀ ▀▀▀█") + "\n")
+	top.WriteString(" " + styleLogoMid.Render("█ ▀█ █ ▀█ █▀▀   ▄▀ ") + "\n")
+	top.WriteString(" " + styleLogoBot.Render("▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀") + "\n")
+	top.WriteString(styleTitle.Render(" Apex Pro TKL Gen 3") + "\n")
+	top.WriteString(styleMeta.Render(fmt.Sprintf("FW %s • %s", fw, layout)) + "\n")
+	top.WriteString(styleDim.Render(strings.Repeat("─", 22)) + "\n")
 
-	rgbTab := styleTabInactive.Render("F1 RGB")
-	oledTab := styleTabInactive.Render("F2 OLED")
-	actTab := styleTabInactive.Render("F3 Actuation")
-	profTab := styleTabInactive.Render("F4 Profiles")
-	remapTab := styleTabInactive.Render("F5 Remap")
-	switch m.tab {
-	case tabRGB:
-		rgbTab = styleTabActive.Render("F1 RGB")
-	case tabOLED:
-		oledTab = styleTabActive.Render("F2 OLED")
-	case tabActuation:
-		actTab = styleTabActive.Render("F3 Actuation")
-	case tabProfiles:
-		profTab = styleTabActive.Render("F4 Profiles")
-	case tabRemap:
-		remapTab = styleTabActive.Render("F5 Remap")
+	evLabel := "F6 Events"
+	if m.events.total > 0 {
+		evLabel = fmt.Sprintf("F6 Events (%d)", m.events.total)
 	}
-	tabs := strings.Join([]string{rgbTab, oledTab, actTab, profTab, remapTab}, " ")
-	b.WriteString(tabs + "\n\n")
+	navItems := []struct {
+		tab   activeTab
+		label string
+	}{
+		{tabRGB, "F1 RGB"},
+		{tabOLED, "F2 OLED"},
+		{tabActuation, "F3 Actuation"},
+		{tabProfiles, "F4 Profiles"},
+		{tabRemap, "F5 Remap"},
+		{tabEvents, evLabel},
+	}
+	for i, item := range navItems {
+		if i > 0 {
+			top.WriteByte('\n')
+		}
+		if m.tab == item.tab {
+			top.WriteString(styleTabActive.Render("▸ " + item.label))
+		} else {
+			top.WriteString(styleTabInactive.Render("  " + item.label))
+		}
+	}
+
+	rgbState := styleModeOnboard.Render("Onboard")
+	if m.directRGB {
+		rgbState = styleModeDirect.Render("Direct")
+	}
+	oledState := styleModeOnboard.Render("Firmware")
+	if m.oledLive {
+		if m.oledClockOn {
+			oledState = styleModeDirect.Render("Clock 1Hz")
+		} else if m.oledMode == oledHUD {
+			oledState = styleModeDirect.Render("HUD Live")
+		} else {
+			oledState = styleModeDirect.Render("Live RAM")
+		}
+	}
+	actState := styleModeOnboard.Render("Flash")
+	if m.act.live {
+		actState = styleModeDirect.Render("RAM Live")
+	}
+	evState := styleDim.Render("Offline")
+	if m.events.connected {
+		evState = styleModeDirect.Render("0xFFC1 OK")
+	}
+
+	var bottom strings.Builder
+	bottom.WriteString(styleDim.Render(strings.Repeat("─", 22)) + "\n")
+	bottom.WriteString(styleMeta.Render("RGB:  ") + rgbState + "\n")
+	bottom.WriteString(styleMeta.Render("OLED: ") + oledState + "\n")
+	bottom.WriteString(styleMeta.Render("Keys: ") + actState + "\n")
+	bottom.WriteString(styleMeta.Render("Evts: ") + evState)
+
+	topStr := top.String()
+	botStr := bottom.String()
+	used := lipgloss.Height(topStr) + lipgloss.Height(botStr)
+	newlines := 1
+	if innerHeight > used {
+		newlines = innerHeight - used + 1
+	}
+	content := topStr + strings.Repeat("\n", newlines) + botStr
+	return styleSidebar.Height(innerHeight).Render(content)
+}
+
+func (m Model) View() string {
+	var b strings.Builder
 
 	switch m.tab {
 	case tabRGB:
@@ -895,58 +988,95 @@ func (m Model) View() string {
 		m.renderProfilesTab(&b)
 	case tabRemap:
 		m.renderRemapTab(&b)
+	case tabEvents:
+		m.renderEventsTab(&b)
 	}
 
+	mainBody := strings.TrimRight(b.String(), "\n")
+	var statusFooter string
 	if m.errLine != "" {
-		b.WriteString(styleStatusErr.Render("Error: "+m.errLine) + "\n")
+		statusFooter = styleStatusErr.Render("Error: " + m.errLine)
 	} else {
-		b.WriteString(styleStatusOK.Render(m.statusLine) + "\n")
+		statusFooter = styleStatusOK.Render(m.statusLine)
 	}
 
-	card := styleBox.Render(b.String())
+	// Minimum inner height needed for the taller of the sidebar (18 rows) and main content.
+	const sidebarMinInnerH = 18
+	mainMinInnerH := lipgloss.Height(mainBody) + 1 + lipgloss.Height(statusFooter)
+	innerH := max(sidebarMinInnerH, mainMinInnerH)
+
+	// Maximize both panels to fill the terminal height (leaving 2 border rows + 1 help row).
+	if m.height > 3 {
+		if target := m.height - 3; target > innerH {
+			innerH = target
+		}
+	}
+
+	// Pin the status footer cleanly to the exact bottom row of the right pane.
+	mainNewlines := innerH - lipgloss.Height(mainBody) - lipgloss.Height(statusFooter) + 1
+	if mainNewlines < 2 {
+		mainNewlines = 2
+	}
+	mainContent := mainBody + strings.Repeat("\n", mainNewlines) + statusFooter
+
+	boxStyle := styleBox.Height(innerH)
+	if m.width > 0 {
+		// Sidebar outer width is 26 (Width 24 + 2 border) + 1 spacer + 2 main borders = 29.
+		if mainW := m.width - 29; mainW > lipgloss.Width(mainContent)+4 {
+			boxStyle = boxStyle.Width(mainW)
+		}
+	}
+
+	sidebar := m.renderSidebar(innerH)
+	mainCard := boxStyle.Render(mainContent)
+	body := lipgloss.JoinHorizontal(lipgloss.Top, sidebar, " ", mainCard)
 
 	var help string
 	switch m.tab {
 	case tabRGB:
 		help = styleDim.Render(
-			"  Tab/F1-F5 switch  •  ↑/↓ select  •  ←/→ ±5  •  [/] ±1  •  1-7/0 presets  •  r restore RGB  •  q quit",
+			" Tab/F1-F6 nav • ↑/↓ slider • ←/→ ±5 • [/] ±1 • 1-7/0 presets • r restore RGB • q quit",
 		)
 	case tabOLED:
 		if m.oledEditing {
 			help = styleDim.Render(
-				"  Type ASCII text (use | for 2 lines)  •  Backspace delete  •  Enter send to OLED  •  Esc cancel",
+				" Type ASCII (| = 2 lines) • Backspace delete • Enter send to OLED • Esc cancel",
 			)
 		} else {
 			help = styleDim.Render(
-				"  Tab/F1-F5 switch  •  1-6/←→ modes  •  e edit text  •  s scale  •  i invert  •  r restore OLED  •  q quit",
+				" Tab/F1-F6 nav • 1-6/←→ modes • e edit text • s scale • i invert • r restore OLED • q quit",
 			)
 		}
 	case tabActuation:
 		if m.act.mapMode {
 			help = styleDim.Render(
-				"  Arrows move keymap cursor  •  Space toggle key  •  c clear selection  •  Enter/Esc back to sliders",
+				" Arrows move keymap cursor • Space toggle key • c clear selection • Enter/Esc done",
 			)
 		} else {
 			help = styleDim.Render(
-				"  Tab/F1-F5 switch  •  ↑/↓ select  •  ←/→ adjust  •  m pick keys  •  o show OLED HUD  •  1-4 depth  •  q quit",
+				" Tab/F1-F6 nav • ↑/↓ select • ←/→ adjust • m pick keys • o OLED HUD • 1-4 depth • q quit",
 			)
 		}
 	case tabProfiles:
 		help = styleDim.Render(
-			"  Tab/F1-F5  •  ↑/↓/1-5 slot  •  Enter adopt  •  s flash save (S=+OLED)  •  b/B backup  •  r refresh  •  q quit",
+			" Tab/F1-F6 • ↑/↓/1-5 slot • Enter adopt • s/S flash save • e JSON • b/B backup • r refresh • q quit",
 		)
 	case tabRemap:
 		if m.remap.editing {
 			help = styleDim.Render(
-				"  Type <key>=<target> (e.g. caps=esc, caps=ctrl+a, w=media:play)  •  Enter apply  •  Esc cancel",
+				" Type <key>=<target> (e.g. caps=esc, caps=ctrl+a, w=media:play) • Enter apply • Esc cancel",
 			)
 		} else {
 			help = styleDim.Render(
-				"  Tab/F1-F5  •  1-3 layer  •  a add/edit remap  •  d reset selected  •  f Fn key  •  r refresh  •  q quit",
+				" Tab/F1-F6 • 1-3 layer • a add/edit remap • d reset selected • f Fn key • r refresh • q quit",
 			)
 		}
+	case tabEvents:
+		help = styleDim.Render(
+			" Tab/F1-F6 nav • c clear log • listening read-only on 0xFFC1 (MI_04) • q quit",
+		)
 	}
-	return "\n" + card + "\n" + help + "\n"
+	return body + "\n" + help
 }
 
 func (m Model) renderRGBTab(b *strings.Builder) {
@@ -1065,10 +1195,23 @@ func renderSlider(label string, val, maxVal int, unit string, focused bool, acce
 	return fmt.Sprintf("%s%s [%s%s] %s", cursor, lblStyle.Render(label), barFilled, barEmpty, styleValue.Render(valText))
 }
 
-// Run starts the interactive Bubble Tea program.
+// Run starts the interactive Bubble Tea program and optionally streams live
+// 0xFFC1 hardware notifications in the background.
 func Run(kb *apex.Keyboard, st apex.Status) error {
+	m := New(kb, st)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if ln, err := apex.OpenEvents(); err == nil {
+		defer ln.Close()
+		m.events.connected = true
+		m.eventCh = startEventPump(ctx, ln)
+	} else {
+		m.events.errText = err.Error()
+	}
+
 	p := tea.NewProgram(
-		New(kb, st),
+		m,
 		tea.WithAltScreen(),
 		tea.WithMouseCellMotion(),
 	)

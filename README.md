@@ -9,8 +9,10 @@ No SteelSeries GG. No background telemetry services. No admin privileges. No CGo
 | `F1` Direct RGB Sliders | `F2` Live 128×40 OLED + Status HUD (64×10 Braille) |
 | :---: | :---: |
 | ![F1 RGB Direct](docs/screenshots/tui-rgb.png) | ![F2 OLED Live Status HUD](docs/screenshots/tui-oled.png) |
-| **`F3` OmniPoint 3.0 Actuation, Rapid Trigger & SOCD** | **`F4` Read-Only Onboard Flash Inspector & Backups** |
+| **`F3` OmniPoint 3.0 Actuation, Rapid Trigger & SOCD** | **`F4` Onboard Flash Inspector, Backups & Save** |
 | ![F3 Actuation](docs/screenshots/tui-actuation.png) | ![F4 Profiles](docs/screenshots/tui-profiles.png) |
+| **`F5` 3-Layer Key Remapping (`0x36`/`0xB6`)** | **`F6` Live `0xFFC1` Hardware Event Monitor** |
+| ![F5 Remap](docs/screenshots/tui-remap.png) | ![F6 Events](docs/screenshots/tui-events.png) |
 
 ## Install / Build
 
@@ -66,6 +68,13 @@ go build -o ggez.exe ./cmd/ggez
 .\ggez.exe remap set caps esc
 .\ggez.exe remap set caps ctrl+a
 .\ggez.exe remap reset caps
+
+# Declarative JSON profiles & live 0xFFC1 hardware event listener
+.\ggez.exe config init fps -o fps.json
+.\ggez.exe config export 1 -o slot1.json
+.\ggez.exe config apply fps.json               # Live RAM only (zero flash writes)
+.\ggez.exe config apply fps.json --flash 5     # Read-modify-write Slot 5 + auto-backup + verify
+.\ggez.exe watch                               # Stream live 0xFFC1 (MI_04) notifications
 ```
 
 ## Roadmap
@@ -75,7 +84,7 @@ go build -o ggez.exe ./cmd/ggez
 - [x] **Phase 3:** OmniPoint 3.0 per-key actuation (`0.1–4.0 mm`), dual actuation, Rapid Trigger & sensitivity, Rapid Tap / SOCD, onboard slot switching (`0xB2`), and interactive keymap TUI tab (RAM-only)
 - [x] **Phase 4:** Read-only onboard flash profile reader (`83 01`), STM32 CRC-32 verifier, full field & stored-OLED decoder, `.bin` backup utility, and **`F4 Profiles`** TUI tab
 - [x] **Phase 5:** 3-layer key remapping (`0x36`/`0xB6`/`0x3C`/`0x35`), Protection Mode, persistent OLED (`0x38 0x83`), **`F5 Remap`** TUI tab, and verified read-modify-write flash persistence (`0x02`/`0x03`/`0xB1` + auto-backup + byte-exact read-back verification)
-- [ ] **Phase 6:** Declarative profile files (`apply`/`export`) & `0xFFC1` event listener
+- [x] **Phase 6:** Declarative JSON profile files (`config init`/`export`/`apply`, `e` in `F4 Profiles`) & read-only `0xFFC1` (`MI_04`) hardware event listener (`ggez watch` & **`F6 Events`** TUI tab)
 
 ## Protocol Attribution
 

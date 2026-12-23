@@ -1,5 +1,6 @@
 # Compiled binaries & release artifacts
 *.exe
+*.exe~
 *.zip
 /ggez
 bin/

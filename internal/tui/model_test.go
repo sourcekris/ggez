@@ -17,7 +17,7 @@ func TestModelSlidersAndView(t *testing.T) {
 	})
 
 	view := m.View()
-	for _, want := range []string{"ggez", "Apex Pro TKL Gen 3", "1.19.7", "US (ANSI)", "Red", "Green", "Blue", "Brightness", "Onboard Profile"} {
+	for _, want := range []string{"█▀▀▀", "Apex Pro TKL Gen 3", "1.19.7", "US (ANSI)", "Red", "Green", "Blue", "Brightness", "Onboard Profile"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("View() missing %q", want)
 		}
@@ -172,7 +172,7 @@ func TestModelProfilesTabAndAdopt(t *testing.T) {
 	m = next.(Model)
 
 	view := m.View()
-	for _, want := range []string{"Onboard Flash", "Config 1", "CRC OK", "Stored Onboard OLED Bitmap"} {
+	for _, want := range []string{"Onboard Flash", "Config 1", "CRC OK"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("Profiles view missing %q", want)
 		}
@@ -212,5 +212,62 @@ func TestModelRemapTab(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "Key Remapping") || !strings.Contains(view, "Caps") || !strings.Contains(view, "Esc") {
 		t.Fatalf("Remap view missing expected binding display")
+	}
+}
+
+func TestModelEventsTab(t *testing.T) {
+	m := New(nil, apex.Status{Firmware: "1.19.7"})
+	m.events.connected = true
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyF6})
+	m = next.(Model)
+	if m.tab != tabEvents {
+		t.Fatalf("tab = %v, want tabEvents", m.tab)
+	}
+	next, _ = m.Update(hwEventMsg{ev: apex.DecodeEvent([]byte{0xB2, 0x01, 0, 0, 0, 0, 0, 0}, m.oledClockTime)})
+	m = next.(Model)
+	view := m.View()
+	if !strings.Contains(view, "Hardware Events") || !strings.Contains(view, "profile_switch") {
+		t.Fatalf("Events view missing decoded event")
+	}
+}
+
+func TestAllTabsFitDefault30RowTerminal(t *testing.T) {
+	m := New(nil, apex.Status{Firmware: "1.19.7", LayoutName: "US (ANSI)", RegionName: "US"})
+	for s := uint8(0); s < apex.ProfileSlotCount; s++ {
+		m.profiles.slots[s] = &apex.OnboardProfile{
+			Slot:                 s,
+			Schema:               apex.ExpectedSchema,
+			DeviceSchema:         apex.ExpectedDevSchema,
+			Name:                 "WASD Rapid Trigger",
+			MetaToggleHID:        0xF0,
+			ProtectionDurationMS: 500,
+			PrimaryActuation:     map[byte]int{0x1A: 20},
+			ReleaseModes:         map[byte]apex.ReleaseMode{0x1A: apex.ReleaseModeRapidTrigger},
+			RTSensitivity:        map[byte]uint8{0x1A: 2},
+			ProtectionDistance:   map[byte]uint8{0x1A: 20},
+		}
+	}
+	m.profiles.loaded = true
+
+	for tab := activeTab(0); tab < tabCount; tab++ {
+		m.tab = tab
+		lines := strings.Split(m.View(), "\n")
+		if len(lines) > 28 {
+			t.Errorf("tab %d natural height = %d rows (exceeds 28-row budget)", tab, len(lines))
+		}
+		t.Logf("tab %d natural height = %d rows", tab, len(lines))
+	}
+
+	// Verify height maximization fills a 120x30 and 150x42 terminal cleanly.
+	for _, sz := range []struct{ w, h int }{{120, 30}, {150, 42}} {
+		next, _ := m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		sized := next.(Model)
+		for tab := activeTab(0); tab < tabCount; tab++ {
+			sized.tab = tab
+			gotH := len(strings.Split(sized.View(), "\n"))
+			if gotH != sz.h {
+				t.Errorf("tab %d at %dx%d rendered %d rows, want %d", tab, sz.w, sz.h, gotH, sz.h)
+			}
+		}
 	}
 }

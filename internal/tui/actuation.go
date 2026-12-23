@@ -705,7 +705,7 @@ func (m Model) renderActuationTab(b *strings.Builder) {
 	if m.act.live {
 		badge = styleModeDirect.Render("Live RAM Override")
 	}
-	b.WriteString(fmt.Sprintf("OmniPoint 3.0: %s    %s\n\n", badge, styleMeta.Render("68 magnetic keys (Esc/F-row/Nav are fixed)")))
+	b.WriteString(fmt.Sprintf("OmniPoint 3.0: %s  %s\n", badge, styleMeta.Render("68 magnetic keys (Esc/F-row/Nav fixed)")))
 
 	// Compact 5-row ANSI OmniPoint keymap
 	for rIdx, row := range ansiAnalogRows {
@@ -761,7 +761,7 @@ func (m Model) renderActuationTab(b *strings.Builder) {
 	b.WriteString(renderOptionRow("Protection", fmt.Sprintf("%d ms · dist %d  ([/] dist, flash-saved)", m.act.protMS, m.act.protDist), !m.act.mapMode && m.act.ctrl == actCtrlProt) + "\n")
 	b.WriteString(renderOptionRow("Load Slot", fmt.Sprintf("Config %d  (Enter to load from flash)", m.act.slot+1), !m.act.mapMode && m.act.ctrl == actCtrlSlot) + "\n\n")
 
-	b.WriteString(styleMeta.Render("  Quick depth: [1] 0.2mm  [2] 1.0mm  [3] 1.8mm  [4] 3.0mm   •   [o] Show HUD on OLED") + "\n\n")
+	b.WriteString(styleMeta.Render("  Quick depth: [1] 0.2mm  [2] 1.0mm  [3] 1.8mm  [4] 3.0mm   •   [o] Show HUD on OLED") + "\n")
 }
 
 func renderOptionRow(label, value string, focused bool) string {

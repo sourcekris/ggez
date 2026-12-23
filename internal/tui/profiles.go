@@ -13,6 +13,7 @@ import (
 
 	"github.com/sourcekris/ggez/internal/apex"
 	"github.com/sourcekris/ggez/internal/oled"
+	"github.com/sourcekris/ggez/internal/profilecfg"
 )
 
 type profileLoadedMsg struct {
@@ -26,6 +27,11 @@ type profileLoadedMsg struct {
 type profileBackupMsg struct {
 	paths []string
 	err   error
+}
+
+type profileJSONExportMsg struct {
+	path string
+	err  error
 }
 
 type profileSavedMsg struct {
@@ -193,6 +199,14 @@ func (m Model) updateProfilesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, saveBackupsCmd([]*apex.OnboardProfile{p})
 
+	case "e":
+		p := m.profiles.slots[m.profiles.selected]
+		if p == nil {
+			m.errLine = "Slot not loaded yet — press r to read from flash"
+			return m, nil
+		}
+		return m, exportJSONCmd(p)
+
 	case "B":
 		var list []*apex.OnboardProfile
 		for _, p := range m.profiles.slots {
@@ -303,6 +317,24 @@ func saveBackupsCmd(profiles []*apex.OnboardProfile) tea.Cmd {
 	}
 }
 
+func exportJSONCmd(p *apex.OnboardProfile) tea.Cmd {
+	return func() tea.Msg {
+		if err := os.MkdirAll("backups", 0o755); err != nil {
+			return profileJSONExportMsg{err: fmt.Errorf("create backups dir: %w", err)}
+		}
+		safe := sanitizeFilename(p.Name)
+		if safe == "" {
+			safe = fmt.Sprintf("slot%d", p.Slot+1)
+		}
+		outPath := filepath.Join("backups", fmt.Sprintf("slot-%d-%s.json", p.Slot+1, safe))
+		cfg := profilecfg.ExportFromProfile(p)
+		if err := profilecfg.SaveFile(outPath, cfg); err != nil {
+			return profileJSONExportMsg{err: err}
+		}
+		return profileJSONExportMsg{path: outPath}
+	}
+}
+
 func sanitizeFilename(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
@@ -317,13 +349,13 @@ func sanitizeFilename(s string) string {
 }
 
 func (m Model) renderProfilesTab(b *strings.Builder) {
-	badge := styleModeDirect.Render("Flash Inspector & Verified Persistence")
+	badge := styleModeDirect.Render("Flash Inspector & Persistence")
 	if m.profiles.saving {
 		badge = styleStatusErr.Render("WRITING FLASH — DO NOT UNPLUG")
 	} else if m.profiles.loading {
 		badge = styleModeOnboard.Render("Reading Flash...")
 	}
-	b.WriteString(fmt.Sprintf("Onboard Flash: %s    %s\n\n", badge, styleMeta.Render("5 slots × 12,324 bytes (STM32 CRC-32)")))
+	b.WriteString(fmt.Sprintf("Onboard Flash: %s  %s\n", badge, styleMeta.Render("5 slots × 12,324B (CRC-32)")))
 
 	if m.profiles.confirmSave {
 		p := m.profiles.slots[m.profiles.selected]
@@ -331,13 +363,12 @@ func (m Model) renderProfilesTab(b *strings.Builder) {
 		if p != nil && p.Name != "" {
 			name = fmt.Sprintf("Slot %d (%q)", p.Slot+1, p.Name)
 		}
-		oledNote := "preserves existing OLED"
+		oledNote := "preserves OLED"
 		if m.profiles.confirmOLED {
-			oledNote = "ALSO overwrites stored OLED with F2 preview"
+			oledNote = "+ overwrites OLED"
 		}
 		b.WriteString(styleStatusErr.Render(fmt.Sprintf(
-			"  CONFIRM FLASH WRITE to %s (%s)? Auto-backup + byte-exact read-back verify.", name, oledNote)) + "\n")
-		b.WriteString(styleTitle.Render("  Press [y] to flash now, or [n / Esc] to cancel.") + "\n\n")
+			"CONFIRM FLASH WRITE to %s (%s)? [y] Flash  [n/Esc] Cancel", name, oledNote)) + "\n")
 	}
 
 	// 5-slot summary table
@@ -398,20 +429,16 @@ func (m Model) renderProfilesTab(b *strings.Builder) {
 		protDist = d
 	}
 
-	b.WriteString(fmt.Sprintf("%s  Schema %d/%d  •  CRC 0x%08X (%s)\n",
+	b.WriteString(fmt.Sprintf("%s  Schema %d/%d • CRC 0x%08X (%s)\n",
 		styleTitle.Render(fmt.Sprintf("Slot %d (%s)", p.Slot+1, p.Name)),
 		p.Schema, p.DeviceSchema, p.StoredCRC, crcState,
 	))
 	b.WriteString(styleMeta.Render(fmt.Sprintf(
-		"Fn Key: %s (0x%02X)  •  Protection: %dms (dist %d)  •  Dual Act: %d keys",
-		apex.KeyName(p.MetaToggleHID), p.MetaToggleHID,
+		"Fn: %s • Prot: %dms/d%d • Dual: %d • Remaps: %d norm, %d Fn (+%d stock)",
+		apex.KeyName(p.MetaToggleHID),
 		p.ProtectionDurationMS, protDist,
 		len(p.SecondActuation),
-	)) + "\n")
-	b.WriteString(styleMeta.Render(fmt.Sprintf(
-		"Remaps: %d custom normal, %d custom Fn (+%d stock 0x62 preserved)",
 		p.NormalCustomCount, p.MetaCustomCount, p.MetaFnActionCount,
 	)) + "\n")
-	b.WriteString(styleMeta.Render("Stored Onboard OLED Bitmap (offset 2010):") + "\n")
-	b.WriteString(styleOLEDFrame.Render(p.OLEDBitmap().RenderBraille()) + "\n\n")
+	b.WriteString(styleOLEDFrame.Render(p.OLEDBitmap().RenderBraille()) + "\n")
 }

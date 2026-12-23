@@ -264,6 +264,52 @@ func OpenMatching(vid, pid, usagePage, usage uint16) (*Device, error) {
 		ErrNotFound, vid, pid, usagePage, usage)
 }
 
+// OpenMatchingReadOnly finds and opens an input-only HID collection (such as
+// UsagePage 0xFFC1) with GENERIC_READ only so Windows does not reject collections
+// that declare zero Output/Feature reports.
+func OpenMatchingReadOnly(vid, pid, usagePage, usage uint16) (*Device, error) {
+	devs, err := Enumerate(vid, pid)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range devs {
+		if d.UsagePage == usagePage && d.Usage == usage {
+			return OpenReadOnly(d)
+		}
+	}
+	return nil, fmt.Errorf("%w: VID=0x%04X PID=0x%04X UsagePage=0x%04X Usage=0x%04X",
+		ErrNotFound, vid, pid, usagePage, usage)
+}
+
+// OpenReadOnly opens an HID collection strictly for overlapped Input reads.
+func OpenReadOnly(info DeviceInfo) (*Device, error) {
+	pathPtr, err := windows.UTF16PtrFromString(info.Path)
+	if err != nil {
+		return nil, err
+	}
+
+	const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
+	ioHandle, err := windows.CreateFile(
+		pathPtr, windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED, 0,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("open read-only HID handle: %w", err)
+	}
+
+	readEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		windows.CloseHandle(ioHandle)
+		return nil, fmt.Errorf("create read event: %w", err)
+	}
+
+	return &Device{
+		info:       info,
+		ioHandle:   ioHandle,
+		featHandle: windows.InvalidHandle,
+		readEvent:  readEvent,
+	}, nil
+}
+
 // Open opens an enumerated HID collection for read/write and feature reports.
 func Open(info DeviceInfo) (*Device, error) {
 	pathPtr, err := windows.UTF16PtrFromString(info.Path)
@@ -336,7 +382,7 @@ func (d *Device) FlushInput() error {
 func (d *Device) WriteOutput(report []byte, timeout time.Duration) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
+	if d.closed || d.writeEvent == 0 {
 		return windows.ERROR_INVALID_HANDLE
 	}
 	if len(report) != int(d.info.OutputReportLen) {
@@ -422,7 +468,7 @@ func waitOverlapped(h windows.Handle, ov *windows.Overlapped, ev windows.Handle,
 func (d *Device) SetFeature(report []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
+	if d.closed || d.featHandle == windows.InvalidHandle {
 		return windows.ERROR_INVALID_HANDLE
 	}
 	if len(report) != int(d.info.FeatureReportLen) {
@@ -443,7 +489,7 @@ func (d *Device) SetFeature(report []byte) error {
 func (d *Device) GetFeature(report []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
+	if d.closed || d.featHandle == windows.InvalidHandle {
 		return windows.ERROR_INVALID_HANDLE
 	}
 	if len(report) != int(d.info.FeatureReportLen) {
@@ -469,8 +515,14 @@ func (d *Device) Close() error {
 	}
 	d.closed = true
 	_ = windows.CancelIoEx(d.ioHandle, nil)
-	_ = windows.CloseHandle(d.writeEvent)
-	_ = windows.CloseHandle(d.readEvent)
-	_ = windows.CloseHandle(d.featHandle)
+	if d.writeEvent != 0 {
+		_ = windows.CloseHandle(d.writeEvent)
+	}
+	if d.readEvent != 0 {
+		_ = windows.CloseHandle(d.readEvent)
+	}
+	if d.featHandle != 0 && d.featHandle != windows.InvalidHandle {
+		_ = windows.CloseHandle(d.featHandle)
+	}
 	return windows.CloseHandle(d.ioHandle)
 }

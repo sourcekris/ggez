@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,10 +20,11 @@ import (
 	"github.com/sourcekris/ggez/internal/apex"
 	"github.com/sourcekris/ggez/internal/hid"
 	"github.com/sourcekris/ggez/internal/oled"
+	"github.com/sourcekris/ggez/internal/profilecfg"
 	"github.com/sourcekris/ggez/internal/tui"
 )
 
-var version = "0.2.0"
+var version = "0.5.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -56,6 +59,10 @@ func run(args []string) error {
 		return runRemap(args[1:])
 	case "profile", "profiles":
 		return runProfile(args[1:])
+	case "config", "cfg":
+		return runConfig(args[1:])
+	case "watch", "events":
+		return runWatch(args[1:])
 	case "version", "-v", "--version":
 		fmt.Printf("ggez %s (SteelSeries Apex Pro TKL Gen 3 1038:1642)\n", version)
 		return nil
@@ -1270,6 +1277,202 @@ func runProfile(args []string) error {
 	}
 }
 
+func runConfig(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("config requires a subcommand: init, export, or apply")
+	}
+
+	boolFlags := map[string]bool{"-no-backup": true, "--no-backup": true}
+
+	switch args[0] {
+	case "init":
+		fs := flag.NewFlagSet("config init", flag.ContinueOnError)
+		outPath := fs.String("o", "", "output JSON path (default: prints to stdout)")
+		if err := fs.Parse(reorderFlags(args[1:], nil)); err != nil {
+			return err
+		}
+		kind := "default"
+		if fs.NArg() > 0 {
+			kind = fs.Arg(0)
+		}
+		tmpl, err := profilecfg.Template(kind)
+		if err != nil {
+			return err
+		}
+		if *outPath == "" || *outPath == "-" {
+			b, err := json.MarshalIndent(tmpl, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(b))
+			return nil
+		}
+		if err := profilecfg.SaveFile(*outPath, tmpl); err != nil {
+			return err
+		}
+		fmt.Printf("Wrote %q template config -> %s\n", kind, *outPath)
+		return nil
+
+	case "export":
+		fs := flag.NewFlagSet("config export", flag.ContinueOnError)
+		outPath := fs.String("o", "", "output JSON file path (default: slot-<N>.json)")
+		if err := fs.Parse(reorderFlags(args[1:], nil)); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: ggez config export <1-5> [-o profile.json]")
+		}
+		n, err := strconv.Atoi(fs.Arg(0))
+		if err != nil || n < 1 || n > apex.ProfileSlotCount {
+			return fmt.Errorf("invalid slot %q (must be 1..%d)", fs.Arg(0), apex.ProfileSlotCount)
+		}
+		kb, err := openKeyboard()
+		if err != nil {
+			return err
+		}
+		defer kb.Close()
+
+		prof, err := kb.ReadOnboardProfile(uint8(n - 1))
+		if err != nil {
+			return err
+		}
+		cfg := profilecfg.ExportFromProfile(prof)
+		if *outPath == "-" {
+			b, err := json.MarshalIndent(cfg, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(b))
+			return nil
+		}
+		dst := *outPath
+		if dst == "" {
+			safe := sanitizeSlug(prof.Name)
+			if safe == "" {
+				safe = fmt.Sprintf("slot-%d", n)
+			}
+			dst = fmt.Sprintf("slot-%d-%s.json", n, safe)
+		}
+		if err := profilecfg.SaveFile(dst, cfg); err != nil {
+			return err
+		}
+		fmt.Printf("Exported Slot %d (%q, CRC 0x%08X) -> %s\n", n, prof.Name, prof.StoredCRC, dst)
+		return nil
+
+	case "apply":
+		fs := flag.NewFlagSet("config apply", flag.ContinueOnError)
+		flashSlot := fs.Int("flash", 0, "also persist to onboard flash slot (1-5) via verified read-modify-write")
+		noBackup := fs.Bool("no-backup", false, "skip automatic pre-write backup when --flash is used")
+		if err := fs.Parse(reorderFlags(args[1:], boolFlags)); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: ggez config apply <profile.json> [--flash 1-5] [--no-backup]")
+		}
+		cfg, err := profilecfg.LoadFile(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+
+		kb, err := openKeyboard()
+		if err != nil {
+			return err
+		}
+		defer kb.Close()
+
+		if *flashSlot > 0 {
+			if *flashSlot < 1 || *flashSlot > apex.ProfileSlotCount {
+				return fmt.Errorf("invalid --flash slot %d (must be 1..%d)", *flashSlot, apex.ProfileSlotCount)
+			}
+			slot := uint8(*flashSlot - 1)
+			prof, err := kb.ReadOnboardProfile(slot)
+			if err != nil {
+				return fmt.Errorf("pre-write read slot %d: %w", *flashSlot, err)
+			}
+			if !*noBackup {
+				if err := os.MkdirAll("backups", 0o755); err != nil {
+					return err
+				}
+				bPath := filepath.Join("backups", fmt.Sprintf("pre-write-slot-%d-%s.bin", *flashSlot, time.Now().Format("20060102-150405")))
+				if err := os.WriteFile(bPath, prof.Raw[:], 0o644); err != nil {
+					return err
+				}
+				fmt.Printf("Saved pre-write backup -> %s (CRC 0x%08X)\n", bPath, prof.StoredCRC)
+			}
+			patched, err := profilecfg.PatchProfile(prof, cfg)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Flashing %q to Slot %d (%s)...\n", fs.Arg(0), *flashSlot, strings.Join(patched, ", "))
+			if err := kb.WriteOnboardProfile(slot, prof, true); err != nil {
+				return err
+			}
+			fmt.Printf("Flashed & VERIFIED Slot %d (%q) — STM32 CRC-32 0x%08X (12,324/12,324 bytes matched)\n",
+				*flashSlot, prof.Name, prof.StoredCRC)
+			return nil
+		}
+
+		actions, err := profilecfg.ApplyLive(kb, cfg)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Applied %q to live RAM (%d sections): %s\n", fs.Arg(0), len(actions), strings.Join(actions, " | "))
+		return nil
+
+	default:
+		return fmt.Errorf("unknown config subcommand %q (expected init, export, or apply)", args[0])
+	}
+}
+
+func runWatch(args []string) error {
+	boolFlags := map[string]bool{"-json": true, "--json": true}
+	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "output events as NDJSON")
+	timeoutSec := fs.Int("timeout", 0, "optional duration in seconds before exiting (0 = run until Ctrl+C)")
+	if err := fs.Parse(reorderFlags(args, boolFlags)); err != nil {
+		return err
+	}
+
+	ln, err := apex.OpenEvents()
+	if err != nil {
+		if errors.Is(err, hid.ErrNotFound) {
+			return fmt.Errorf("wired Apex Pro TKL Gen 3 notification interface (1038:1642, UsagePage 0xFFC1) not found")
+		}
+		return err
+	}
+	defer ln.Close()
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	if *timeoutSec > 0 {
+		var tCancel context.CancelFunc
+		ctx, tCancel = context.WithTimeout(ctx, time.Duration(*timeoutSec)*time.Second)
+		defer tCancel()
+	}
+
+	if !*asJSON {
+		info := ln.Info()
+		fmt.Printf("Listening on MI_04 (UsagePage 0x%04X, In=%d bytes, read-only) — press Ctrl+C to stop...\n",
+			info.UsagePage, info.InputReportLen)
+	}
+
+	for {
+		ev, err := ln.ReadEvent(ctx)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil
+			}
+			return err
+		}
+		if *asJSON {
+			b, _ := json.Marshal(ev)
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("[%s] %-15s %s\n", ev.Timestamp.Format("15:04:05.000"), ev.Kind, ev.Summary)
+		}
+	}
+}
+
 func printProfileDetail(p *apex.OnboardProfile, showOLED bool) {
 	crcState := "VALID"
 	if !p.ValidCRC() {
@@ -1435,6 +1638,11 @@ Usage:
   ggez profile inspect <file.bin> [--oled]                  Decode an offline .bin profile backup
   ggez profile save <1-5> [flags...]                        Read-modify-write slot with auto-backup + CRC verify
   ggez profile restore <1-5> <backup.bin>                   Verify & restore .bin backup to flash slot
+
+  ggez config init [default|fps|typing] [-o file.json]      Generate a declarative JSON profile template
+  ggez config export <1-5> [-o file.json]                   Export an onboard flash slot to human-readable JSON
+  ggez config apply <file.json> [--flash 1-5]               Apply a JSON profile to live RAM (or --flash to slot)
+  ggez watch [--json] [--timeout sec]                       Stream live hardware events from 0xFFC1 (MI_04)
 
   ggez version                                              Print version`)
 }
