@@ -27,7 +27,7 @@ import (
 	"github.com/sourcekris/ggez/internal/tui"
 )
 
-var version = "0.8.2"
+var version = "0.8.3"
 
 func init() {
 	apexpro.CLIRunner = runApexCLI

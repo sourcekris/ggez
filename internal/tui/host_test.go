@@ -99,11 +99,11 @@ func TestMultiDeviceHostAndLayoutBounds(t *testing.T) {
 		StandbyMin:     15,
 	})
 
-	h := tui.NewHost([]peripheral.TUIModule{kbMod, mouseMod, mouseWiredMod, logiMod, headsetMod}, "0.8.2")
+	h := tui.NewHost([]peripheral.TUIModule{kbMod, mouseMod, mouseWiredMod, logiMod, headsetMod}, "0.8.3")
 
 	// Landing view must be Overview showing version and all 5 devices.
 	v := h.View()
-	if !strings.Contains(v, "v0.8.2") || !strings.Contains(v, "Apex Pro TKL Gen 3") || !strings.Contains(v, "DeathAdder V3 Pro") || !strings.Contains(v, "Signature M650 L") || !strings.Contains(v, "Barracuda X") {
+	if !strings.Contains(v, "v0.8.3") || !strings.Contains(v, "Apex Pro TKL Gen 3") || !strings.Contains(v, "DeathAdder V3 Pro") || !strings.Contains(v, "Signature M650 L") || !strings.Contains(v, "Barracuda X") {
 		t.Fatalf("Overview missing expected 5-device header:\n%s", v)
 	}
 
