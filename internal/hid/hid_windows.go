@@ -32,6 +32,7 @@ var (
 	procHidDGetSerialNumberString = modHID.NewProc("HidD_GetSerialNumberString")
 	procHidDSetFeature            = modHID.NewProc("HidD_SetFeature")
 	procHidDGetFeature            = modHID.NewProc("HidD_GetFeature")
+	procHidDGetInputReport        = modHID.NewProc("HidD_GetInputReport")
 	procHidDFlushQueue            = modHID.NewProc("HidD_FlushQueue")
 )
 
@@ -532,6 +533,35 @@ func (d *Device) GetFeature(report []byte) error {
 	)
 	if ok == 0 {
 		return fmt.Errorf("HidD_GetFeature: %w", err)
+	}
+	return nil
+}
+
+// GetInputReport fetches a single HID Input report synchronously over the USB
+// control pipe (caller sets report[0] = Report ID).
+func (d *Device) GetInputReport(report []byte) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return windows.ERROR_INVALID_HANDLE
+	}
+	h := d.featHandle
+	if h == 0 || h == windows.InvalidHandle {
+		h = d.ioHandle
+	}
+	if h == 0 || h == windows.InvalidHandle {
+		return windows.ERROR_INVALID_HANDLE
+	}
+	if len(report) != int(d.info.InputReportLen) {
+		return fmt.Errorf("hid: input report length %d, want %d", len(report), d.info.InputReportLen)
+	}
+	ok, _, err := procHidDGetInputReport.Call(
+		uintptr(h),
+		uintptr(unsafe.Pointer(&report[0])),
+		uintptr(len(report)),
+	)
+	if ok == 0 {
+		return fmt.Errorf("HidD_GetInputReport: %w", err)
 	}
 	return nil
 }

@@ -14,6 +14,7 @@ No SteelSeries GG. No Razer Synapse. No Logi Options+. No background telemetry s
 | **Razer DeathAdder V3 Pro** | `1532:00B3` / `00B7` / `00B6` | HyperPolling Dongle, HyperSpeed 2.4GHz, or Wired | Active DPI & 1–5 Onboard Stages (`100–30,000 DPI`, linked or X/Y split), Polling Rate (`125–8000 Hz`), Wireless Power Saving Sleep Timer (`1–15 min`), Low Power Mode Threshold (`5–100%`), Battery & Charging Telemetry, Dongle LED Mode, Normal & Hypershift Button Remapping |
 | **Razer DeathAdder V3** | `1532:00B2` | USB Wired (8K) | Active DPI & 1–5 Onboard Stages (`100–30,000 DPI`, linked or X/Y split), Native `125–8000 Hz` USB HyperPolling, Normal & Hypershift Button Remapping |
 | **Logitech Signature M650 L** *(+ HID++ 2.0+ base)* | `046D:C548` *(WPID `0xB032`)* | Logi Bolt Receiver *(Unifying/Lightspeed ready)* | Dynamic HID++ 2.0+ Feature Discovery, Adjustable DPI (`400–4000 DPI`, step 100), Unified Battery Telemetry, Hardware Button Remapping (`Middle` / `Back` / `Forward`), Persistent Friendly Name, Bolt Slot Diagnostics |
+| **Razer Barracuda X (2022)** | `1532:0550` / `0552` | 2.4 GHz USB-C Dongle *(YS-Tech & Macronix)* | Live Battery % + Cell Voltage & Charging Cable State, Wireless Link & Signal (RSSI), Onboard EQ Presets (`Default` / `Game` / `Music` / `Movie` / `Custom`), Interactive 10-Band Custom EQ (`31 Hz–16 kHz`, `-5` to `+5`), Auto Standby Timer (`Never` / `5–60 min`), Do Not Disturb, Confirmed Remote Power-Off |
 
 ## TUI Screenshots
 
@@ -62,10 +63,38 @@ go build -trimpath -ldflags="-s -w" -o ggez.exe ./cmd/ggez
 # Launch focused on a specific peripheral
 .\ggez.exe tui --device mouse
 .\ggez.exe tui --device logi
+.\ggez.exe tui --device headset
 .\ggez.exe tui --device apex
 
 # List all registered peripheral modules and currently connected hardware
 .\ggez.exe devices
+```
+
+### Razer Barracuda X (2022) Headset (`ggez headset` / `ggez barracuda` / `ggez audio`)
+
+```powershell
+# Show wireless link, firmware, battery %, cell voltage, signal RSSI, EQ & standby
+.\ggez.exe headset info
+.\ggez.exe headset battery
+
+# Switch onboard EQ preset (default | game | music | movie | custom)
+.\ggez.exe headset eq game
+.\ggez.exe headset eq default
+
+# Set 10-band custom EQ (-5..+5 for 31Hz, 63Hz, 125Hz, 250Hz, 500Hz, 1k, 2k, 4k, 8k, 16k)
+.\ggez.exe headset eq custom 2 1 0 0 0 0 1 2 1 0
+.\ggez.exe headset eq flat
+
+# Auto standby idle power-off timer (never/0, 5, 15, 30, 45, 60 min)
+.\ggez.exe headset standby 30
+.\ggez.exe headset standby never
+
+# Do Not Disturb (blocks incoming Bluetooth calls while using 2.4 GHz)
+.\ggez.exe headset dnd on
+.\ggez.exe headset dnd off
+
+# Cleanly power off the headset over 2.4 GHz (explicit confirmation required)
+.\ggez.exe headset poweroff --yes
 ```
 
 ### Logitech HID++ 2.0 / Signature M650 L (`ggez logi` / `ggez logitech` / `ggez m650`)
@@ -187,3 +216,4 @@ Peripherals compile cleanly into the standalone `ggez.exe` binary via the module
 - **SteelSeries Apex Pro TKL Gen 3 (`1038:1642`):** HID protocol specification in `internal/apex` adapted from [Apex Control (`docs/PROTOCOL.md`)](https://github.com/Rikearon/apex-control), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - **Razer DeathAdder V3 / V3 Pro (`1532:00B2`/`00B3`/`00B6`/`00B7`):** 90-byte HID Feature report protocol in `internal/razer` informed by [OpenRazer](https://github.com/openrazer/openrazer) and [freenapse](https://github.com/MatthewSaintBull/freenapse) (MIT), verified live against DeathAdder V3 Pro firmware `2.0` and DeathAdder V3 firmware `1.1`.
 - **Logitech HID++ 2.0+ / Logi Bolt (`046D:C548`):** Self-describing HID++ 2.0+ feature discovery and controls in `internal/logitech` informed by Logitech's HID++ 2.0 documentation, [Solaar](https://github.com/pwr-Solaar/Solaar), and [libratbag](https://github.com/libratbag/libratbag), verified live against Signature M650 L For Business (WPID `0xB032`, HID++ `4.5`, firmware `RBM 16.10.0014`).
+- **Razer Barracuda X (2022) (`1532:0550` / `0552`):** YS-Tech & Macronix USB-to-Airoha RACE/customer-data HID bridge framing in `internal/barracuda` informed by [mehdibouchami/razer-barracuda-x-battery](https://github.com/mehdibouchami/razer-barracuda-x-battery) (MIT), [nightdevx/barracuda-x-battery](https://github.com/nightdevx/barracuda-x-battery) (MIT), and [leag/razer-barracuda](https://github.com/leag/razer-barracuda) (MIT), verified live against Barracuda X (2022) `1532:0550` firmware `1.7.0.0`.

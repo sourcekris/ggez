@@ -403,9 +403,12 @@ func (h Host) renderOverview(b *strings.Builder) {
 	}
 
 	b.WriteByte('\n')
-	if mod.Kind() == peripheral.KindMouse {
-		b.WriteString(styleMeta.Render("  Settings write directly to onboard mouse memory (no Synapse needed).") + "\n")
-	} else {
+	switch mod.Kind() {
+	case peripheral.KindMouse:
+		b.WriteString(styleMeta.Render("  Settings write directly to onboard mouse memory (no vendor bloatware needed).") + "\n")
+	case peripheral.KindHeadset:
+		b.WriteString(styleMeta.Render("  Settings write directly to headset memory over 2.4 GHz (no mobile app needed).") + "\n")
+	default:
 		b.WriteString(styleMeta.Render("  Live changes apply immediately; save permanently to flash in F4 Profiles.") + "\n")
 	}
 }

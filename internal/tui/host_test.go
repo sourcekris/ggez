@@ -8,8 +8,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/sourcekris/ggez/internal/apex"
+	"github.com/sourcekris/ggez/internal/barracuda"
 	"github.com/sourcekris/ggez/internal/hid"
 	"github.com/sourcekris/ggez/internal/logitech"
+	barracudamod "github.com/sourcekris/ggez/internal/modules/barracuda"
 	logimod "github.com/sourcekris/ggez/internal/modules/logitech"
 	razermod "github.com/sourcekris/ggez/internal/modules/razer"
 	"github.com/sourcekris/ggez/internal/peripheral"
@@ -78,12 +80,31 @@ func TestMultiDeviceHostAndLayoutBounds(t *testing.T) {
 		},
 	})
 
-	h := tui.NewHost([]peripheral.TUIModule{kbMod, mouseMod, mouseWiredMod, logiMod}, "0.8.0")
+	headsetMod := barracudamod.NewTUI(nil, barracuda.StatusSnapshot{
+		HID:            hid.DeviceInfo{VendorID: barracuda.VendorID, ProductID: barracuda.PIDYSTech},
+		Bridge:         barracuda.BridgeYSTech,
+		ModelName:      "Razer Barracuda X (2022)",
+		ShortName:      "Barracuda X",
+		Firmware:       "1.7.0.0",
+		Linked:         true,
+		BatteryPercent: 56,
+		BatteryExact:   true,
+		VoltageMV:      3870,
+		Charging:       false,
+		ChargingKnown:  true,
+		RSSI:           -51,
+		HasRSSI:        true,
+		EQPreset:       barracuda.EQDefault,
+		CustomEQ:       [barracuda.EQBandCount]int8{2, 1, 0, -1, 0, 1, 2, 1, 0, -2},
+		StandbyMin:     15,
+	})
 
-	// Landing view must be Overview showing version and all 4 devices.
+	h := tui.NewHost([]peripheral.TUIModule{kbMod, mouseMod, mouseWiredMod, logiMod, headsetMod}, "0.8.2")
+
+	// Landing view must be Overview showing version and all 5 devices.
 	v := h.View()
-	if !strings.Contains(v, "v0.8.0") || !strings.Contains(v, "Apex Pro TKL Gen 3") || !strings.Contains(v, "DeathAdder V3 Pro") || !strings.Contains(v, "Signature M650 L") {
-		t.Fatalf("Overview missing expected 4-device header:\n%s", v)
+	if !strings.Contains(v, "v0.8.2") || !strings.Contains(v, "Apex Pro TKL Gen 3") || !strings.Contains(v, "DeathAdder V3 Pro") || !strings.Contains(v, "Signature M650 L") || !strings.Contains(v, "Barracuda X") {
+		t.Fatalf("Overview missing expected 5-device header:\n%s", v)
 	}
 
 	// Switch to DeathAdder V3 Pro via 'd' on Overview.
@@ -94,8 +115,8 @@ func TestMultiDeviceHostAndLayoutBounds(t *testing.T) {
 		t.Fatalf("expected DeathAdder V3 Pro summary after switching devices:\n%s", v)
 	}
 
-	// Verify every tab and help view across ALL 4 devices fits default 120x30 terminal (<= 118 cols, <= 28 rows).
-	for devIdx := 0; devIdx < 4; devIdx++ {
+	// Verify every tab and help view across ALL 5 devices fits default 120x30 terminal (<= 118 cols, <= 28 rows).
+	for devIdx := 0; devIdx < 5; devIdx++ {
 		for _, page := range []tea.KeyMsg{
 			{Type: tea.KeyEsc}, // Overview
 			{Type: tea.KeyF1},

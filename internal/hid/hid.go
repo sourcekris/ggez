@@ -49,3 +49,9 @@ type Transport interface {
 	GetFeature(report []byte) error
 	Close() error
 }
+
+// InputReportGetter is implemented by HID transports that support synchronous
+// control-pipe HidD_GetInputReport queries (such as YS-Tech USB audio bridges).
+type InputReportGetter interface {
+	GetInputReport(report []byte) error
+}
