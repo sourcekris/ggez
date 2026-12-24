@@ -2,7 +2,7 @@
 
 A barebones, zero-bloat, open-source Go TUI & CLI controller for USB gaming peripherals on Windows 11.
 
-No SteelSeries GG. No Razer Synapse. No background telemetry services. No admin privileges. No CGo or third-party native DLL blobs—pure Go (`CGO_ENABLED=0`) calling Windows' built-in `setupapi.dll`, `hid.dll`, and `kernel32.dll` directly from `System32`.
+No SteelSeries GG. No Razer Synapse. No Logi Options+. No background telemetry services. No admin privileges. No CGo or third-party native DLL blobs—pure Go (`CGO_ENABLED=0`) calling Windows' built-in `setupapi.dll`, `hid.dll`, and `kernel32.dll` directly from `System32`.
 
 ## Supported Peripherals
 
@@ -13,6 +13,7 @@ No SteelSeries GG. No Razer Synapse. No background telemetry services. No admin 
 | **SteelSeries Apex Pro TKL Gen 3** | `1038:1642` | USB Wired | Direct 86-LED RGB, 128×40 OLED & Status HUD, OmniPoint 3.0 Actuation (`0.1–4.0 mm`), Rapid Trigger, Rapid Tap (SOCD), Protection Mode, 3-Layer Key Remapping, Verified Onboard Flash Profiles & JSON Export, Live `0xFFC1` Hardware Events |
 | **Razer DeathAdder V3 Pro** | `1532:00B3` / `00B7` / `00B6` | HyperPolling Dongle, HyperSpeed 2.4GHz, or Wired | Active DPI & 1–5 Onboard Stages (`100–30,000 DPI`, linked or X/Y split), Polling Rate (`125–8000 Hz`), Wireless Power Saving Sleep Timer (`1–15 min`), Low Power Mode Threshold (`5–100%`), Battery & Charging Telemetry, Dongle LED Mode, Normal & Hypershift Button Remapping |
 | **Razer DeathAdder V3** | `1532:00B2` | USB Wired (8K) | Active DPI & 1–5 Onboard Stages (`100–30,000 DPI`, linked or X/Y split), Native `125–8000 Hz` USB HyperPolling, Normal & Hypershift Button Remapping |
+| **Logitech Signature M650 L** *(+ HID++ 2.0+ base)* | `046D:C548` *(WPID `0xB032`)* | Logi Bolt Receiver *(Unifying/Lightspeed ready)* | Dynamic HID++ 2.0+ Feature Discovery, Adjustable DPI (`400–4000 DPI`, step 100), Unified Battery Telemetry, Hardware Button Remapping (`Middle` / `Back` / `Forward`), Persistent Friendly Name, Bolt Slot Diagnostics |
 
 ## TUI Screenshots
 
@@ -60,10 +61,34 @@ go build -trimpath -ldflags="-s -w" -o ggez.exe ./cmd/ggez
 
 # Launch focused on a specific peripheral
 .\ggez.exe tui --device mouse
+.\ggez.exe tui --device logi
 .\ggez.exe tui --device apex
 
 # List all registered peripheral modules and currently connected hardware
 .\ggez.exe devices
+```
+
+### Logitech HID++ 2.0 / Signature M650 L (`ggez logi` / `ggez logitech` / `ggez m650`)
+
+```powershell
+# Show firmware, battery %, DPI range, friendly name & Logi Bolt slot
+.\ggez.exe logi info
+
+# Dump all dynamically discovered HID++ 2.0+ features on the connected device
+.\ggez.exe logi features
+
+# Sensor DPI (400-4000 DPI in 100 DPI steps on M650 L; volatile RAM)
+.\ggez.exe logi dpi set 1600
+.\ggez.exe logi dpi reset
+
+# Native hardware button remapping (no background daemon needed)
+.\ggez.exe logi button list
+.\ggez.exe logi button set back forward
+.\ggez.exe logi button reset all
+
+# Persistent Bluetooth / Logi Bolt friendly name
+.\ggez.exe logi name set "Desk M650L"
+.\ggez.exe logi name reset
 ```
 
 ### Razer DeathAdder V3 / V3 Pro (`ggez mouse` / `ggez razer`)
@@ -161,3 +186,4 @@ Peripherals compile cleanly into the standalone `ggez.exe` binary via the module
 
 - **SteelSeries Apex Pro TKL Gen 3 (`1038:1642`):** HID protocol specification in `internal/apex` adapted from [Apex Control (`docs/PROTOCOL.md`)](https://github.com/Rikearon/apex-control), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - **Razer DeathAdder V3 / V3 Pro (`1532:00B2`/`00B3`/`00B6`/`00B7`):** 90-byte HID Feature report protocol in `internal/razer` informed by [OpenRazer](https://github.com/openrazer/openrazer) and [freenapse](https://github.com/MatthewSaintBull/freenapse) (MIT), verified live against DeathAdder V3 Pro firmware `2.0` and DeathAdder V3 firmware `1.1`.
+- **Logitech HID++ 2.0+ / Logi Bolt (`046D:C548`):** Self-describing HID++ 2.0+ feature discovery and controls in `internal/logitech` informed by Logitech's HID++ 2.0 documentation, [Solaar](https://github.com/pwr-Solaar/Solaar), and [libratbag](https://github.com/libratbag/libratbag), verified live against Signature M650 L For Business (WPID `0xB032`, HID++ `4.5`, firmware `RBM 16.10.0014`).

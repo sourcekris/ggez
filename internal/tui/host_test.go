@@ -9,6 +9,8 @@ import (
 
 	"github.com/sourcekris/ggez/internal/apex"
 	"github.com/sourcekris/ggez/internal/hid"
+	"github.com/sourcekris/ggez/internal/logitech"
+	logimod "github.com/sourcekris/ggez/internal/modules/logitech"
 	razermod "github.com/sourcekris/ggez/internal/modules/razer"
 	"github.com/sourcekris/ggez/internal/peripheral"
 	"github.com/sourcekris/ggez/internal/razer"
@@ -48,12 +50,40 @@ func TestMultiDeviceHostAndLayoutBounds(t *testing.T) {
 		PollingHz: 1000,
 	})
 
-	h := tui.NewHost([]peripheral.TUIModule{kbMod, mouseMod, mouseWiredMod}, "0.8.0")
+	logiMod := logimod.NewTUI(nil, logitech.StatusSnapshot{
+		HID:             hid.DeviceInfo{VendorID: logitech.VendorID, ProductID: logitech.PIDLogiBolt},
+		ReceiverName:    "Logi Bolt Receiver",
+		Slot:            2,
+		WPID:            0xB032,
+		ProtoMajor:      4,
+		ProtoMinor:      5,
+		ModelName:       "Signature M650 L For Business",
+		ShortName:       "Signature M650 L",
+		FriendlyName:    "Logi M650 L B",
+		FriendlyMaxLen:  18,
+		CanFriendlyName: true,
+		Firmware:        "RBM 16.10.0014",
+		FeatureCount:    29,
+		DeviceType:      3,
+		Battery:         logitech.BatteryStatus{Supported: true, Percent: 90, Level: "Full", StatusText: "Discharging"},
+		DPICaps:         logitech.DPICaps{Supported: true, Min: 400, Max: 4000, Step: 100},
+		CurrentDPI:      1000,
+		DefaultDPI:      1000,
+		Controls: []logitech.ControlInfo{
+			{CID: 0x0050, Flags: 0x01, Group: 1, GroupMask: 0x00},
+			{CID: 0x0051, Flags: 0x01, Group: 1, GroupMask: 0x00},
+			{CID: 0x0052, Flags: 0x31, Group: 3, GroupMask: 0x07},
+			{CID: 0x0053, Flags: 0x31, Group: 2, GroupMask: 0x03},
+			{CID: 0x0056, Flags: 0x31, Group: 2, GroupMask: 0x03},
+		},
+	})
 
-	// Landing view must be Overview showing version and all 3 devices.
+	h := tui.NewHost([]peripheral.TUIModule{kbMod, mouseMod, mouseWiredMod, logiMod}, "0.8.0")
+
+	// Landing view must be Overview showing version and all 4 devices.
 	v := h.View()
-	if !strings.Contains(v, "v0.8.0") || !strings.Contains(v, "Apex Pro TKL Gen 3") || !strings.Contains(v, "DeathAdder V3 Pro") || !strings.Contains(v, "DeathAdder V3") {
-		t.Fatalf("Overview missing expected 3-device header:\n%s", v)
+	if !strings.Contains(v, "v0.8.0") || !strings.Contains(v, "Apex Pro TKL Gen 3") || !strings.Contains(v, "DeathAdder V3 Pro") || !strings.Contains(v, "Signature M650 L") {
+		t.Fatalf("Overview missing expected 4-device header:\n%s", v)
 	}
 
 	// Switch to DeathAdder V3 Pro via 'd' on Overview.
@@ -64,8 +94,8 @@ func TestMultiDeviceHostAndLayoutBounds(t *testing.T) {
 		t.Fatalf("expected DeathAdder V3 Pro summary after switching devices:\n%s", v)
 	}
 
-	// Verify every tab and help view across ALL 3 devices fits default 120x30 terminal (<= 118 cols, <= 28 rows).
-	for devIdx := 0; devIdx < 3; devIdx++ {
+	// Verify every tab and help view across ALL 4 devices fits default 120x30 terminal (<= 118 cols, <= 28 rows).
+	for devIdx := 0; devIdx < 4; devIdx++ {
 		for _, page := range []tea.KeyMsg{
 			{Type: tea.KeyEsc}, // Overview
 			{Type: tea.KeyF1},

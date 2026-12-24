@@ -7,5 +7,6 @@ package all
 
 import (
 	_ "github.com/sourcekris/ggez/internal/modules/apexpro"
+	_ "github.com/sourcekris/ggez/internal/modules/logitech"
 	_ "github.com/sourcekris/ggez/internal/modules/razer"
 )

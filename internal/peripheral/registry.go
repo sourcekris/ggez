@@ -51,6 +51,7 @@ type Detected struct {
 	ProductID uint16
 	Transport string
 	HIDInfo   hid.DeviceInfo
+	Private   any // optional module-internal handle metadata (e.g. receiver slot)
 }
 
 // TabDef describes one navigation tab exposed by a peripheral TUI module.
