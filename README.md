@@ -1,42 +1,114 @@
 # ggez
 
-A barebones, zero-bloat, open-source Go TUI & CLI controller for the wired **SteelSeries Apex Pro TKL Gen 3** (`USB 1038:1642`) on Windows 11.
+A barebones, zero-bloat, open-source Go TUI & CLI controller for USB gaming peripherals on Windows 11.
 
-No SteelSeries GG. No background telemetry services. No admin privileges. No CGo or third-party native DLL blobs—talks directly to Windows' built-in `setupapi.dll`, `hid.dll`, and `kernel32.dll` (loaded strictly from `System32`).
+No SteelSeries GG. No Razer Synapse. No background telemetry services. No admin privileges. No CGo or third-party native DLL blobs—pure Go (`CGO_ENABLED=0`) calling Windows' built-in `setupapi.dll`, `hid.dll`, and `kernel32.dll` directly from `System32`.
+
+## Supported Peripherals
+
+`ggez` uses a modular peripheral plugin registry (`internal/peripheral`) that auto-discovers all connected supported hardware at startup and lets you switch between them live in the TUI (`d` on Overview, `F9` or `Ctrl+N`/`Ctrl+P` from any page).
+
+| Peripheral | USB VID:PID | Connection | Features |
+| :--- | :---: | :--- | :--- |
+| **SteelSeries Apex Pro TKL Gen 3** | `1038:1642` | USB Wired | Direct 86-LED RGB, 128×40 OLED & Status HUD, OmniPoint 3.0 Actuation (`0.1–4.0 mm`), Rapid Trigger, Rapid Tap (SOCD), Protection Mode, 3-Layer Key Remapping, Verified Onboard Flash Profiles & JSON Export, Live `0xFFC1` Hardware Events |
+| **Razer DeathAdder V3 Pro** | `1532:00B3` / `00B7` / `00B6` | HyperPolling Dongle, HyperSpeed 2.4GHz, or Wired | Active DPI & 1–5 Onboard Stages (`100–30,000 DPI`, linked or X/Y split), Polling Rate (`125–8000 Hz`), Wireless Power Saving Sleep Timer (`1–15 min`), Low Power Mode Threshold (`5–100%`), Battery & Charging Telemetry, Dongle LED Mode, Normal & Hypershift Button Remapping |
+| **Razer DeathAdder V3** | `1532:00B2` | USB Wired (8K) | Active DPI & 1–5 Onboard Stages (`100–30,000 DPI`, linked or X/Y split), Native `125–8000 Hz` USB HyperPolling, Normal & Hypershift Button Remapping |
 
 ## TUI Screenshots
 
-| `F1` Direct RGB Sliders | `F2` Live 128×40 OLED + Status HUD (64×10 Braille) |
+### Multi-Device Overview & Razer DeathAdder V3 / V3 Pro
+
+| Multi-Device Overview (`d` / `F9` Device Switcher) | `F1` Sensitivity Settings & Onboard DPI Stages |
 | :---: | :---: |
-| ![F1 RGB Direct](docs/screenshots/tui-rgb.png) | ![F2 OLED Live Status HUD](docs/screenshots/tui-oled.png) |
-| **`F3` OmniPoint 3.0 Actuation, Rapid Trigger & SOCD** | **`F4` Onboard Flash Inspector, Backups & Save** |
-| ![F3 Actuation](docs/screenshots/tui-actuation.png) | ![F4 Profiles](docs/screenshots/tui-profiles.png) |
-| **`F5` 3-Layer Key Remapping (`0x36`/`0xB6`)** | **`F6` Live `0xFFC1` Hardware Event Monitor** |
-| ![F5 Remap](docs/screenshots/tui-remap.png) | ![F6 Events](docs/screenshots/tui-events.png) |
+| ![Multi-Device Overview](docs/screenshots/tui-overview.png) | ![Razer F1 Sensitivity](docs/screenshots/tui-razer-sensitivity.png) |
+| **`F2` Polling Rate (`8kHz`), Wireless Sleep & Low Power Mode** | **`F3` Buttons & Razer Hypershift Remapping** |
+| ![Razer F2 Polling and Power](docs/screenshots/tui-razer-power.png) | ![Razer F3 Hypershift](docs/screenshots/tui-razer-hypershift.png) |
+
+### SteelSeries Apex Pro TKL Gen 3
+
+| `F1` RGB Settings | `F2` OLED Display & Live Status HUD (64×10 Braille) |
+| :---: | :---: |
+| ![Apex F1 RGB](docs/screenshots/tui-rgb.png) | ![Apex F2 OLED](docs/screenshots/tui-oled.png) |
+| **`F3` Actuation, Rapid Trigger, Rapid Tap & Protection** | **`F4` Onboard Profiles, Backups & Verified Flash Save** |
+| ![Apex F3 Actuation](docs/screenshots/tui-actuation.png) | ![Apex F4 Profiles](docs/screenshots/tui-profiles.png) |
+| **`F5` 3-Layer Key Remapping (Normal / Fn / Dual)** | **`F6` Hardware Events & SteelSeries Key Reference** |
+| ![Apex F5 Remap](docs/screenshots/tui-remap.png) | ![Apex F6 Events](docs/screenshots/tui-events.png) |
 
 ## Install / Build
 
-Download the latest Windows x64 zip from [GitHub Releases](https://github.com/sourcekris/ggez/releases), or build from source with Go 1.26+:
+Download the latest standalone Windows x64 zip from [GitHub Releases](https://github.com/sourcekris/ggez/releases), or build from source with Go 1.26+:
 
 ```powershell
 go install github.com/sourcekris/ggez/cmd/ggez@latest
 
 # Or clone and build locally:
-go build -o ggez.exe ./cmd/ggez
+$env:CGO_ENABLED='0'
+go build -trimpath -ldflags="-s -w" -o ggez.exe ./cmd/ggez
 ```
 
 ## Usage
 
+### Multi-Device TUI & Discovery
+
 ```powershell
-# Launch the interactive Bubble Tea TUI (Tab or F1-F4 switches RGB / OLED / Actuation / Profiles)
+# Launch the unified multi-device Bubble Tea TUI
+#   d / F9      switch between connected peripherals
+#   Tab / F1-F6 switch pages for the active peripheral
+#   h or ?      open contextual help on any page
+#   Esc         return to Overview
 .\ggez.exe
 
+# Launch focused on a specific peripheral
+.\ggez.exe tui --device mouse
+.\ggez.exe tui --device apex
+
+# List all registered peripheral modules and currently connected hardware
+.\ggez.exe devices
+```
+
+### Razer DeathAdder V3 / V3 Pro (`ggez mouse` / `ggez razer`)
+
+When multiple Razer mice are attached, pass `--pid <hex>` (e.g. `--pid 00b2` or `--pid 00b3`) or `--mouse <name>` (e.g. `--mouse "v3 pro"`) to target a specific mouse.
+
+```powershell
+# Show firmware, battery, DPI stages, polling rate, sleep timer & low-power threshold
+.\ggez.exe mouse info
+
+# Active DPI & 1-5 onboard DPI stages (100-30000 DPI; supports XxY split)
+.\ggez.exe mouse dpi set 1600
+.\ggez.exe mouse dpi set 1600 1200
+.\ggez.exe mouse stages set 400,800,1600,3200,6400 --active 3
+
+# USB / HyperPolling rate (125, 250, 500, 1000, 2000, 4000, 8000 Hz)
+.\ggez.exe mouse poll set 2000
+.\ggez.exe mouse poll set 4000 --pid 00b2
+
+# Wireless Power Saving sleep timer (1m-15m) & Low Power Mode threshold (5-100%)
+.\ggez.exe mouse power get
+.\ggez.exe mouse power sleep 5m
+.\ggez.exe mouse power low-battery 25
+
+# HyperPolling wireless dongle LED indicator (conn | battery | warn)
+.\ggez.exe mouse dongle-led set battery
+
+# Button remapping & Razer Hypershift (normal and hypershift layers)
+.\ggez.exe mouse button list
+.\ggez.exe mouse button set dpi hypershift
+.\ggez.exe mouse button set forward vol-up --layer hypershift
+.\ggez.exe mouse button set back ctrl+c --layer hypershift
+.\ggez.exe mouse button set middle clutch:400
+.\ggez.exe mouse button reset all --layer normal
+```
+
+### SteelSeries Apex Pro TKL Gen 3 (top-level or `ggez apex ...`)
+
+```powershell
 # Query device identity, firmware, layout, and region (read-only)
 .\ggez.exe info
 
 # Direct per-key RGB control (RAM-only; never touches onboard flash)
 .\ggez.exe rgb solid red
-.\ggez.exe rgb solid #00D7FF --brightness 70
+.\ggez.exe rgb solid #00D7FF --brightness 85
 .\ggez.exe rgb key w=green a=green s=green d=green --bg #200000
 .\ggez.exe rgb clear
 
@@ -62,7 +134,7 @@ go build -o ggez.exe ./cmd/ggez
 .\ggez.exe profile save 5 --name "FPS" --act 0.4 --keys wasd --rt on --sens 0.2 --socd on --pairs a:d --prot-ms 500 --prot-dist 20
 .\ggez.exe profile restore 5 backups\slot-5-config-5-*.bin
 
-# 3-layer key remapping (RAM-only via 0x36/0xB6; persist with `profile save` or F4 Profiles)
+# 3-layer key remapping (RAM-only; persist with `profile save` or F4 Profiles)
 .\ggez.exe remap list --layer normal
 .\ggez.exe remap list --layer fn
 .\ggez.exe remap set caps esc
@@ -74,18 +146,18 @@ go build -o ggez.exe ./cmd/ggez
 .\ggez.exe config export 1 -o slot1.json
 .\ggez.exe config apply fps.json               # Live RAM only (zero flash writes)
 .\ggez.exe config apply fps.json --flash 5     # Read-modify-write Slot 5 + auto-backup + verify
-.\ggez.exe watch                               # Stream live 0xFFC1 (MI_04) notifications
+.\ggez.exe watch                               # Stream live 0xFFC1 hardware notifications
 ```
 
-## Roadmap
+## Adding a Peripheral Module
 
-- [x] **Phase 1:** Native Win32 HID transport, device diagnostics (`info`), direct 86-LED RGB (`solid`/`key`/`clear`), and interactive Bubble Tea RGB TUI
-- [x] **Phase 2:** Volatile 128×40 OLED Smart Display (`1F 81` / `1F 82`), built-in 5×7 pixel font, PNG/JPEG/GIF dithering, 1 Hz live clock, live Actuation/RT/SOCD Status HUD, and 64×10 Braille preview
-- [x] **Phase 3:** OmniPoint 3.0 per-key actuation (`0.1–4.0 mm`), dual actuation, Rapid Trigger & sensitivity, Rapid Tap / SOCD, onboard slot switching (`0xB2`), and interactive keymap TUI tab (RAM-only)
-- [x] **Phase 4:** Read-only onboard flash profile reader (`83 01`), STM32 CRC-32 verifier, full field & stored-OLED decoder, `.bin` backup utility, and **`F4 Profiles`** TUI tab
-- [x] **Phase 5:** 3-layer key remapping (`0x36`/`0xB6`/`0x3C`/`0x35`), Protection Mode, persistent OLED (`0x38 0x83`), **`F5 Remap`** TUI tab, and verified read-modify-write flash persistence (`0x02`/`0x03`/`0xB1` + auto-backup + byte-exact read-back verification)
-- [x] **Phase 6:** Declarative JSON profile files (`config init`/`export`/`apply`, `e` in `F4 Profiles`) & read-only `0xFFC1` (`MI_04`) hardware event listener (`ggez watch` & **`F6 Events`** TUI tab)
+Peripherals compile cleanly into the standalone `ggez.exe` binary via the module registry in `internal/peripheral`:
+
+1. Add the native HID protocol driver under `internal/<vendor>/` using `internal/hid` (`Open`, `OpenReadOnly`, or `OpenFeatureOnly` for OS-claimed mouse/keyboard collections).
+2. Create `internal/modules/<name>/` implementing `peripheral.Module`, `peripheral.Device`, and `peripheral.TUIModule`, and register it in `init()` via `peripheral.Register(...)`.
+3. Add a single blank import in `internal/modules/all/all.go`. The new device automatically appears in `ggez devices`, CLI dispatch, the multi-device Overview, and the `F9` TUI device switcher.
 
 ## Protocol Attribution
 
-The `1038:1642` HID protocol specification used by `internal/apex` is adapted from [Apex Control (`docs/PROTOCOL.md`)](https://github.com/Rikearon/apex-control), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- **SteelSeries Apex Pro TKL Gen 3 (`1038:1642`):** HID protocol specification in `internal/apex` adapted from [Apex Control (`docs/PROTOCOL.md`)](https://github.com/Rikearon/apex-control), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- **Razer DeathAdder V3 / V3 Pro (`1532:00B2`/`00B3`/`00B6`/`00B7`):** 90-byte HID Feature report protocol in `internal/razer` informed by [OpenRazer](https://github.com/openrazer/openrazer) and [freenapse](https://github.com/MatthewSaintBull/freenapse) (MIT), verified live against DeathAdder V3 Pro firmware `2.0` and DeathAdder V3 firmware `1.1`.

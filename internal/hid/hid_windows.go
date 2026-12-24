@@ -310,6 +310,36 @@ func OpenReadOnly(info DeviceInfo) (*Device, error) {
 	}, nil
 }
 
+// OpenFeatureOnly opens an HID collection solely for HidD_SetFeature and
+// HidD_GetFeature calls. It tries GENERIC_READ|GENERIC_WRITE first and falls
+// back to DesiredAccess=0, which Windows permits for Feature report IOCTLs
+// even on mouse/keyboard collections exclusively held by the OS input driver.
+func OpenFeatureOnly(info DeviceInfo) (*Device, error) {
+	pathPtr, err := windows.UTF16PtrFromString(info.Path)
+	if err != nil {
+		return nil, err
+	}
+
+	const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
+	featHandle, err := windows.CreateFile(
+		pathPtr, windows.GENERIC_READ|windows.GENERIC_WRITE, share, nil, windows.OPEN_EXISTING, 0, 0,
+	)
+	if err != nil {
+		featHandle, err = windows.CreateFile(
+			pathPtr, 0, share, nil, windows.OPEN_EXISTING, 0, 0,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open feature-only HID handle: %w", err)
+	}
+
+	return &Device{
+		info:       info,
+		ioHandle:   windows.InvalidHandle,
+		featHandle: featHandle,
+	}, nil
+}
+
 // Open opens an enumerated HID collection for read/write and feature reports.
 func Open(info DeviceInfo) (*Device, error) {
 	pathPtr, err := windows.UTF16PtrFromString(info.Path)
@@ -368,7 +398,7 @@ func (d *Device) Info() DeviceInfo {
 func (d *Device) FlushInput() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
+	if d.closed || d.ioHandle == windows.InvalidHandle {
 		return windows.ERROR_INVALID_HANDLE
 	}
 	ok, _, err := procHidDFlushQueue.Call(uintptr(d.ioHandle))
@@ -409,7 +439,7 @@ func (d *Device) WriteOutput(report []byte, timeout time.Duration) error {
 func (d *Device) ReadInput(buf []byte, timeout time.Duration) (int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
+	if d.closed || d.ioHandle == windows.InvalidHandle {
 		return 0, windows.ERROR_INVALID_HANDLE
 	}
 	if len(buf) < int(d.info.InputReportLen) {
@@ -514,15 +544,21 @@ func (d *Device) Close() error {
 		return nil
 	}
 	d.closed = true
-	_ = windows.CancelIoEx(d.ioHandle, nil)
+	if d.ioHandle != 0 && d.ioHandle != windows.InvalidHandle {
+		_ = windows.CancelIoEx(d.ioHandle, nil)
+	}
 	if d.writeEvent != 0 {
 		_ = windows.CloseHandle(d.writeEvent)
 	}
 	if d.readEvent != 0 {
 		_ = windows.CloseHandle(d.readEvent)
 	}
+	var featErr error
 	if d.featHandle != 0 && d.featHandle != windows.InvalidHandle {
-		_ = windows.CloseHandle(d.featHandle)
+		featErr = windows.CloseHandle(d.featHandle)
 	}
-	return windows.CloseHandle(d.ioHandle)
+	if d.ioHandle != 0 && d.ioHandle != windows.InvalidHandle {
+		return windows.CloseHandle(d.ioHandle)
+	}
+	return featErr
 }

@@ -19,12 +19,19 @@ import (
 
 	"github.com/sourcekris/ggez/internal/apex"
 	"github.com/sourcekris/ggez/internal/hid"
+	_ "github.com/sourcekris/ggez/internal/modules/all"
+	"github.com/sourcekris/ggez/internal/modules/apexpro"
 	"github.com/sourcekris/ggez/internal/oled"
+	"github.com/sourcekris/ggez/internal/peripheral"
 	"github.com/sourcekris/ggez/internal/profilecfg"
 	"github.com/sourcekris/ggez/internal/tui"
 )
 
-var version = "0.7.0"
+var version = "0.8.0"
+
+func init() {
+	apexpro.CLIRunner = runApexCLI
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -35,12 +42,37 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return runTUI()
+		return runTUI(nil)
 	}
 
 	switch args[0] {
 	case "tui":
-		return runTUI()
+		return runTUI(args[1:])
+	case "devices", "list", "modules":
+		return runDevices()
+	case "version", "-v", "--version":
+		fmt.Printf("ggez %s (%d peripheral modules loaded)\n", version, len(peripheral.Modules()))
+		return nil
+	case "help", "-h", "--help":
+		printUsage()
+		return nil
+	}
+
+	// Module-scoped CLI dispatch (e.g. `ggez mouse ...`, `ggez razer ...`, `ggez apex ...`).
+	if mod, ok := peripheral.Lookup(args[0]); ok {
+		return mod.RunCLI(args[1:])
+	}
+
+	// Backwards-compatible top-level SteelSeries Apex Pro commands.
+	return runApexCLI(args)
+}
+
+func runApexCLI(args []string) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		printUsage()
+		return nil
+	}
+	switch args[0] {
 	case "info":
 		return runInfo()
 	case "rgb":
@@ -63,12 +95,6 @@ func run(args []string) error {
 		return runConfig(args[1:])
 	case "watch", "events":
 		return runWatch(args[1:])
-	case "version", "-v", "--version":
-		fmt.Printf("ggez %s (SteelSeries Apex Pro TKL Gen 3 1038:1642)\n", version)
-		return nil
-	case "help", "-h", "--help":
-		printUsage()
-		return nil
 	default:
 		printUsage()
 		return fmt.Errorf("unknown command %q", args[0])
@@ -86,18 +112,101 @@ func openKeyboard() (*apex.Keyboard, error) {
 	return kb, nil
 }
 
-func runTUI() error {
-	kb, err := openKeyboard()
+func runDevices() error {
+	mods := peripheral.Modules()
+	fmt.Printf("Registered peripheral modules (%d):\n", len(mods))
+	for _, m := range mods {
+		fmt.Printf("  %-26s %-10s aliases: %s\n", m.ID(), "["+string(m.Kind())+"]", strings.Join(m.Aliases(), ", "))
+	}
+	fmt.Println()
+
+	detected, err := peripheral.Discover()
 	if err != nil {
 		return err
 	}
-	defer kb.Close()
-
-	st, err := kb.QueryStatus()
-	if err != nil {
-		st = apex.Status{HID: kb.HIDInfo()}
+	if len(detected) == 0 {
+		fmt.Println("Connected peripherals: none detected")
+		return nil
 	}
-	return tui.Run(kb, st, version)
+	fmt.Printf("Connected peripherals (%d):\n", len(detected))
+	for i, det := range detected {
+		name := det.Name
+		fw := ""
+		transport := det.Transport
+		if dev, err := det.Module.Open(det); err == nil {
+			info := dev.Info()
+			if info.Name != "" {
+				name = info.Name
+			}
+			if info.Firmware != "" {
+				fw = "FW " + info.Firmware
+			}
+			if info.Transport != "" {
+				transport = info.Transport
+			}
+			_ = dev.Close()
+		}
+		extra := transport
+		if fw != "" {
+			extra = fw + " • " + transport
+		}
+		fmt.Printf("  [%d] %-30s (%04X:%04X)  %-10s  %s\n",
+			i+1, name, det.VendorID, det.ProductID, "["+string(det.Kind)+"]", extra)
+	}
+	return nil
+}
+
+func runTUI(args []string) error {
+	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
+	prefer := fs.String("device", "", "preferred peripheral module or alias to focus first (e.g. apex, mouse, razer)")
+	if err := fs.Parse(reorderFlags(args, nil)); err != nil {
+		return err
+	}
+
+	detected, err := peripheral.Discover()
+	if err != nil {
+		return err
+	}
+	if len(detected) == 0 {
+		return fmt.Errorf("no supported USB peripherals found (run `ggez devices` to see registered modules)")
+	}
+
+	// If --device was specified, move matching peripheral(s) to the front.
+	if want := strings.TrimSpace(*prefer); want != "" {
+		wantMod, ok := peripheral.Lookup(want)
+		var front, rest []peripheral.Detected
+		for _, d := range detected {
+			if (ok && d.Module.ID() == wantMod.ID()) || strings.Contains(strings.ToLower(d.Name), strings.ToLower(want)) {
+				front = append(front, d)
+			} else {
+				rest = append(rest, d)
+			}
+		}
+		detected = append(front, rest...)
+	}
+
+	var openDevs []peripheral.Device
+	var tuiMods []peripheral.TUIModule
+	var openErrs []string
+	for _, det := range detected {
+		dev, err := det.Module.Open(det)
+		if err != nil {
+			openErrs = append(openErrs, fmt.Sprintf("%s: %v", det.Name, err))
+			continue
+		}
+		openDevs = append(openDevs, dev)
+		tuiMods = append(tuiMods, dev.NewTUI())
+	}
+	defer func() {
+		for _, d := range openDevs {
+			_ = d.Close()
+		}
+	}()
+
+	if len(tuiMods) == 0 {
+		return fmt.Errorf("failed to open any detected peripheral: %s", strings.Join(openErrs, "; "))
+	}
+	return tui.RunHost(tuiMods, version)
 }
 
 func runInfo() error {
@@ -1602,47 +1711,32 @@ func reorderFlags(args []string, boolFlags map[string]bool) []string {
 }
 
 func printUsage() {
-	fmt.Println(`ggez — barebones, zero-bloat Windows 11 controller for SteelSeries Apex Pro TKL Gen 3 (1038:1642)
+	fmt.Println(`ggez — barebones, zero-bloat modular USB gaming peripheral controller for Windows 11
 
 Usage:
-  ggez                                                      Launch interactive TUI (RGB + OLED + Actuation)
-  ggez info                                                 Query firmware, layout, and region (read-only)
+  ggez                                                      Launch interactive multi-device TUI
+  ggez tui [--device apex|mouse|razer]                      Launch TUI focused on a specific peripheral
+  ggez devices                                              List registered modules & connected peripherals
+  ggez version                                              Print version`)
 
+	for _, m := range peripheral.Modules() {
+		if u := strings.TrimSpace(m.CLIUsage()); u != "" {
+			fmt.Println()
+			fmt.Println(u)
+		}
+	}
+
+	fmt.Println(`
+SteelSeries Apex Pro TKL Gen 3 commands (top-level or under 'ggez apex ...'):
+  ggez info                                                 Query firmware, layout, and region (read-only)
   ggez rgb solid <color> [--brightness 0-100]               Set all 86 LEDs (e.g. red, #FF0000, off)
   ggez rgb key <k=color>... [--bg <color>]                  Set specific keys (e.g. w=green a=green)
-  ggez rgb clear                                            Restore onboard profile lighting (0x41)
-
-  ggez oled banner [--invert] [--preview]                   Show built-in ggez OLED banner
-  ggez oled hud [--act 1.8mm] [--rt on] [--socd A+D]        Show live Actuation / RT / SOCD Status HUD
-  ggez oled text <msg> [--scale 0-3] [--invert]             Show custom text (use | for 2 lines)
-  ggez oled clock [--live] [--invert]                       Show digital clock (--live streams at 1 Hz)
-  ggez oled image <file> [--dither] [--threshold 128]       Render PNG/JPG/GIF onto 128x40 OLED
-  ggez oled pattern [--invert] [--preview]                  Show 128x40 alignment test pattern
-  ggez oled persist <banner|text|image> [args...]           Send persistent OLED image (0x38 0x83)
-  ggez oled clear                                           Restore firmware OLED display (0x1F 0x82)
-
-  ggez actuation set <0.1-4.0> [--keys all|wasd|fps|w,a..]  Set primary OmniPoint actuation (RAM-only)
-  ggez actuation dual <0.1-4.0|off> [--keys wasd|...]       Set or disable dual actuation (RAM-only)
-  ggez rt set <on|off> [--keys all|wasd|...] [--sens 0.2]   Configure Rapid Trigger & sensitivity (RAM-only)
-  ggez socd set <on|off> [--pairs a:d,w:s] [--both]         Configure Rapid Tap / SOCD pairs (RAM-only)
-  ggez slot <1-5>                                           Load onboard flash profile Config 1-5 (0xB2)
-
-  ggez remap list [--layer normal|fn|dual] [--all]          Read live RAM bindings via 0xB6
-  ggez remap set <key> <target> [--layer normal|fn|dual]    Remap key (e.g. caps esc, caps ctrl+a, w media:play)
-  ggez remap reset <key> [--layer normal|fn|dual]           Reset key back to layer default
-  ggez remap fn-key <key>                                   Set Fn trigger key in RAM (0x35)
-
-  ggez profile list                                         Read & verify all 5 flash slots (read-only)
-  ggez profile show <1-5> [--oled]                          Inspect decoded flash slot (+ stored OLED)
-  ggez profile backup [1-5|all] [--dir backups]             Save verified 12,324-byte .bin flash backups
-  ggez profile inspect <file.bin> [--oled]                  Decode an offline .bin profile backup
-  ggez profile save <1-5> [flags...]                        Read-modify-write slot with auto-backup + CRC verify
-  ggez profile restore <1-5> <backup.bin>                   Verify & restore .bin backup to flash slot
-
-  ggez config init [default|fps|typing] [-o file.json]      Generate a declarative JSON profile template
-  ggez config export <1-5> [-o file.json]                   Export an onboard flash slot to human-readable JSON
-  ggez config apply <file.json> [--flash 1-5]               Apply a JSON profile to live RAM (or --flash to slot)
-  ggez watch [--json] [--timeout sec]                       Stream live hardware events from 0xFFC1 (MI_04)
-
-  ggez version                                              Print version`)
+  ggez rgb clear                                            Restore onboard profile lighting
+  ggez oled banner|hud|text|clock|image|pattern|persist|clear  Control 128x40 OLED Smart Display
+  ggez actuation set|dual ... / rt set ... / socd set ...   Configure OmniPoint 3.0 switches (RAM-only)
+  ggez slot <1-5>                                           Load onboard flash profile Config 1-5
+  ggez remap list|set|reset|fn-key ...                      3-layer key remapping
+  ggez profile list|show|backup|inspect|save|restore ...    Onboard flash profile manager
+  ggez config init|export|apply ...                         Declarative JSON profiles
+  ggez watch [--json] [--timeout sec]                       Stream live hardware events`)
 }

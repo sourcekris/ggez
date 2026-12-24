@@ -1,0 +1,118 @@
+package tui_test
+
+import (
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/sourcekris/ggez/internal/apex"
+	"github.com/sourcekris/ggez/internal/hid"
+	razermod "github.com/sourcekris/ggez/internal/modules/razer"
+	"github.com/sourcekris/ggez/internal/peripheral"
+	"github.com/sourcekris/ggez/internal/razer"
+	"github.com/sourcekris/ggez/internal/tui"
+)
+
+func TestMultiDeviceHostAndLayoutBounds(t *testing.T) {
+	kbMod := tui.NewApexModule(nil, apex.Status{
+		Firmware:   "1.19.7",
+		LayoutName: "US (ANSI)",
+		RegionName: "US",
+	}, nil, "")
+
+	mouseMod := razermod.NewTUI(nil, razer.StatusSnapshot{
+		HID:           hid.DeviceInfo{VendorID: razer.VendorID, ProductID: razer.PIDHyperPollingDongle},
+		ModelName:     "Razer DeathAdder V3 Pro",
+		ShortName:     "DeathAdder V3 Pro",
+		Transport:     "HyperPolling Wireless Dongle",
+		Firmware:      "2.0",
+		Battery:       razer.BatteryStatus{Percent: 100, Charging: true},
+		DPI:           razer.DPIPair{X: 3200, Y: 3200},
+		Stages:        razer.DPIStages{Active: 4, Stages: []razer.DPIPair{{X: 400, Y: 400}, {X: 800, Y: 800}, {X: 1600, Y: 1600}, {X: 3200, Y: 3200}, {X: 6400, Y: 6400}}},
+		PollingHz:     1000,
+		IdleSeconds:   180,
+		LowBattPct:    30,
+		DongleLEDMode: 1,
+	})
+
+	mouseWiredMod := razermod.NewTUI(nil, razer.StatusSnapshot{
+		HID:       hid.DeviceInfo{VendorID: razer.VendorID, ProductID: razer.PIDDeathAdderV3Wired},
+		ModelName: "Razer DeathAdder V3",
+		ShortName: "DeathAdder V3",
+		Transport: "USB Wired (8K HyperPolling)",
+		Firmware:  "1.1",
+		DPI:       razer.DPIPair{X: 1600, Y: 1600},
+		Stages:    razer.DPIStages{Active: 3, Stages: []razer.DPIPair{{X: 400, Y: 400}, {X: 800, Y: 800}, {X: 1600, Y: 1600}, {X: 3200, Y: 3200}, {X: 6400, Y: 6400}}},
+		PollingHz: 1000,
+	})
+
+	h := tui.NewHost([]peripheral.TUIModule{kbMod, mouseMod, mouseWiredMod}, "0.8.0")
+
+	// Landing view must be Overview showing version and all 3 devices.
+	v := h.View()
+	if !strings.Contains(v, "v0.8.0") || !strings.Contains(v, "Apex Pro TKL Gen 3") || !strings.Contains(v, "DeathAdder V3 Pro") || !strings.Contains(v, "DeathAdder V3") {
+		t.Fatalf("Overview missing expected 3-device header:\n%s", v)
+	}
+
+	// Switch to DeathAdder V3 Pro via 'd' on Overview.
+	next, _ := h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	h = next.(tui.Host)
+	v = h.View()
+	if !strings.Contains(v, "3200 DPI") || !strings.Contains(v, "Polling 1000 Hz") {
+		t.Fatalf("expected DeathAdder V3 Pro summary after switching devices:\n%s", v)
+	}
+
+	// Verify every tab and help view across ALL 3 devices fits default 120x30 terminal (<= 118 cols, <= 28 rows).
+	for devIdx := 0; devIdx < 3; devIdx++ {
+		for _, page := range []tea.KeyMsg{
+			{Type: tea.KeyEsc}, // Overview
+			{Type: tea.KeyF1},
+			{Type: tea.KeyF2},
+			{Type: tea.KeyF3},
+			{Type: tea.KeyF4},
+			{Type: tea.KeyF5},
+			{Type: tea.KeyF6},
+		} {
+			next, _ = h.Update(page)
+			h = next.(tui.Host)
+			for _, help := range []bool{false, true} {
+				if help {
+					next, _ = h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+					h = next.(tui.Host)
+				}
+				view := h.View()
+				lines := strings.Split(view, "\n")
+				if len(lines) > 28 {
+					t.Errorf("dev=%d key=%v help=%v height=%d > 28", devIdx, page, help, len(lines))
+				}
+				maxW := 0
+				for _, ln := range lines {
+					if w := lipgloss.Width(ln); w > maxW {
+						maxW = w
+					}
+				}
+				if maxW > 118 {
+					t.Errorf("dev=%d key=%v help=%v width=%d > 118", devIdx, page, help, maxW)
+				}
+				if help {
+					next, _ = h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+					h = next.(tui.Host)
+				}
+			}
+		}
+		// Switch device with F9 from anywhere.
+		next, _ = h.Update(tea.KeyMsg{Type: tea.KeyF9})
+		h = next.(tui.Host)
+	}
+
+	// Verify WindowSizeMsg height maximization at 120x30 and 150x42.
+	for _, sz := range []struct{ w, h int }{{120, 30}, {150, 42}} {
+		next, _ = h.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		sized := next.(tui.Host)
+		if gotH := len(strings.Split(sized.View(), "\n")); gotH != sz.h {
+			t.Errorf("size %dx%d rendered %d rows, want %d", sz.w, sz.h, gotH, sz.h)
+		}
+	}
+}
