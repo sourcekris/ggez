@@ -206,6 +206,11 @@ func (a *ApexModule) Update(msg tea.Msg) (peripheral.TUIModule, tea.Cmd) {
 		a.m = next.(Model)
 		return a, cmd
 
+	case tea.MouseMsg:
+		next, cmd := a.m.handleTabMouse(k)
+		a.m = next.(Model)
+		return a, cmd
+
 	default:
 		next, cmd := a.m.Update(msg)
 		a.m = next.(Model)

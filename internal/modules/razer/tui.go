@@ -401,15 +401,7 @@ func (t *TUI) Update(msg tea.Msg) (peripheral.TUIModule, tea.Cmd) {
 		return t, nil
 
 	case tea.MouseMsg:
-		if t.tab == tabSensitivity {
-			switch msg.Button {
-			case tea.MouseButtonWheelUp:
-				t.stepSelectedDPI(50)
-			case tea.MouseButtonWheelDown:
-				t.stepSelectedDPI(-50)
-			}
-		}
-		return t, nil
+		return t.handleMouse(msg)
 
 	case tea.KeyMsg:
 		if t.editingAction {
@@ -425,6 +417,244 @@ func (t *TUI) Update(msg tea.Msg) (peripheral.TUIModule, tea.Cmd) {
 		}
 	}
 	return t, nil
+}
+
+func (t *TUI) handleMouse(msg tea.MouseMsg) (peripheral.TUIModule, tea.Cmd) {
+	if t.tab == tabSensitivity {
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			t.stepSelectedDPI(50)
+			return t, nil
+		case tea.MouseButtonWheelDown:
+			t.stepSelectedDPI(-50)
+			return t, nil
+		}
+	}
+	isPress := msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft
+	isRight := msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonRight
+	isDrag := msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonLeft
+	if !isPress && !isRight && !isDrag {
+		return t, nil
+	}
+
+	switch t.tab {
+	case tabSensitivity:
+		// Line 0: clicking X/Y badge (x >= 40) toggles X/Y split (or axis on right-click).
+		if (isPress || isRight) && msg.Y == 0 && msg.X >= 40 {
+			if isRight && t.splitXY {
+				t.editAxisY = !t.editAxisY
+				return t, nil
+			}
+			return t.updateSensitivityKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+		}
+		// Lines 4..4+len(stages)-1: stage rows ("  ▸ ● Stage 1  [" -> bar starts at x=16, width=24).
+		idx := msg.Y - 4
+		if idx >= 0 && idx < len(t.stages) {
+			t.stageCursor = idx
+			if msg.X >= 16 && msg.X < 40 && (isPress || isDrag) {
+				barMax := uint16(6400)
+				for _, st := range t.stages {
+					if st.X > barMax {
+						barMax = st.X
+					}
+					if st.Y > barMax {
+						barMax = st.Y
+					}
+				}
+				frac := float64(msg.X-16) / 23.0
+				raw := int(frac*float64(barMax) + 0.5)
+				snapped := ((raw + 25) / 50) * 50
+				if snapped < int(razer.DPIMin) {
+					snapped = int(razer.DPIMin)
+				}
+				if snapped > int(t.spec.DPIMax) {
+					snapped = int(t.spec.DPIMax)
+				}
+				st := t.stages[idx]
+				if !t.splitXY {
+					st.X, st.Y = uint16(snapped), uint16(snapped)
+				} else if t.editAxisY {
+					st.Y = uint16(snapped)
+				} else {
+					st.X = uint16(snapped)
+				}
+				t.stages[idx] = st
+				t.dpiDirty = true
+				t.statusLine = "Unsaved DPI edit — click Save banner or press Enter to apply"
+				return t, nil
+			}
+			if isPress && msg.X < 16 {
+				t.activeStage = idx + 1
+				return t, t.saveStagesCmd()
+			}
+			return t, nil
+		}
+		// Dirty save banner line right after stage list + blank line.
+		if isPress && t.dpiDirty && msg.Y == 5+len(t.stages) {
+			return t, t.saveStagesCmd()
+		}
+
+	case tabPower:
+		// Line 2: Polling Rate chips starting at x=20 ("▸ Polling Rate      ").
+		if isPress && msg.Y == 2 {
+			t.powerRow = 0
+			if msg.X >= 20 {
+				x := 20
+				for _, hz := range t.spec.PollingRates {
+					text := fmt.Sprintf("%dHz", hz)
+					if hz >= 1000 && hz%1000 == 0 {
+						text = fmt.Sprintf("%dkHz", hz/1000)
+					}
+					w := len(text) + 2
+					if msg.X >= x && msg.X < x+w {
+						return t.setPollingRateDirect(hz)
+					}
+					x += w + 1
+				}
+			}
+			return t, nil
+		}
+		if !t.spec.HasBattery {
+			return t, nil
+		}
+		// Line 4: Wireless Sleep slider ("▸ Wireless Sleep    [" -> bar x=21..46, 1..15 min).
+		if msg.Y == 4 && (isPress || isDrag) {
+			t.powerRow = 1
+			if msg.X >= 21 && msg.X < 47 {
+				frac := float64(msg.X-21) / 25.0
+				mins := 1 + int(frac*14.0+0.5)
+				return t.setIdleMinutesDirect(mins)
+			}
+			return t, nil
+		}
+		// Line 7: Low Power Mode slider ("▸ Low Power Mode    [" -> bar x=21..46, 5..100% step 5).
+		if msg.Y == 7 && (isPress || isDrag) {
+			t.powerRow = 2
+			if msg.X >= 21 && msg.X < 47 {
+				frac := float64(msg.X-21) / 25.0
+				pct := 5 + ((int(frac*95.0+2.5))/5)*5
+				return t.setLowBattDirect(pct)
+			}
+			return t, nil
+		}
+		// Line 10: Dongle LED mode chips starting at x=20.
+		if isPress && t.spec.HasDongleLED && msg.Y == 10 {
+			t.powerRow = 3
+			if msg.X >= 20 {
+				x := 20
+				for mode := byte(1); mode <= 3; mode++ {
+					w := len(razer.DongleLEDModeName(mode)) + 2
+					if msg.X >= x && msg.X < x+w {
+						return t.setDongleLEDDirect(mode)
+					}
+					x += w + 1
+				}
+			}
+			return t, nil
+		}
+
+	case tabHypershift:
+		if t.editingAction || (!isPress && !isRight) {
+			return t, nil
+		}
+		// Line 2: Layer chips ("  [1] Normal Layer  [2] Hypershift Layer").
+		if isPress && msg.Y == 2 {
+			if msg.X >= 2 && msg.X < 20 {
+				t.hsLayer = false
+				return t, nil
+			}
+			if msg.X >= 22 && msg.X < 44 {
+				t.hsLayer = true
+				return t, nil
+			}
+		}
+		// Lines 4..4+len(Buttons)-1: button rows.
+		idx := msg.Y - 4
+		if idx >= 0 && idx < len(t.spec.Buttons) {
+			wasSel := t.btnCursor == idx
+			t.btnCursor = idx
+			if isRight {
+				return t.updateHypershiftKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+			}
+			if wasSel {
+				return t.updateHypershiftKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+			}
+		}
+	}
+	return t, nil
+}
+
+func (t *TUI) setPollingRateDirect(hz uint16) (peripheral.TUIModule, tea.Cmd) {
+	if hz == t.pollHz {
+		return t, nil
+	}
+	t.pollHz = hz
+	mouse := t.mouse
+	return t, func() tea.Msg {
+		desc := fmt.Sprintf("Polling rate set to %d Hz", hz)
+		if mouse == nil {
+			return razerAppliedMsg{desc: desc}
+		}
+		return razerAppliedMsg{desc: desc, err: mouse.SetPollingRate(hz)}
+	}
+}
+
+func (t *TUI) setIdleMinutesDirect(next int) (peripheral.TUIModule, tea.Cmd) {
+	if next < 1 {
+		next = 1
+	}
+	if next > 15 {
+		next = 15
+	}
+	if next == t.idleMinutes {
+		return t, nil
+	}
+	t.idleMinutes = next
+	secs := uint16(next * 60)
+	mouse := t.mouse
+	return t, func() tea.Msg {
+		desc := fmt.Sprintf("Wireless Power Saving sleep timer set to %d min", next)
+		if mouse == nil {
+			return razerAppliedMsg{desc: desc}
+		}
+		return razerAppliedMsg{desc: desc, err: mouse.SetIdleTime(secs)}
+	}
+}
+
+func (t *TUI) setLowBattDirect(next int) (peripheral.TUIModule, tea.Cmd) {
+	if next < 5 {
+		next = 5
+	}
+	if next > 100 {
+		next = 100
+	}
+	if next == t.lowBattPct {
+		return t, nil
+	}
+	t.lowBattPct = next
+	mouse := t.mouse
+	return t, func() tea.Msg {
+		desc := fmt.Sprintf("Low Power Mode threshold set to %d%%", next)
+		if mouse == nil {
+			return razerAppliedMsg{desc: desc}
+		}
+		return razerAppliedMsg{desc: desc, err: mouse.SetLowBatteryThreshold(next)}
+	}
+}
+
+func (t *TUI) setDongleLEDDirect(mode byte) (peripheral.TUIModule, tea.Cmd) {
+	if mode == t.dongleLED {
+		return t, nil
+	}
+	t.dongleLED = mode
+	mouse := t.mouse
+	return t, func() tea.Msg {
+		desc := fmt.Sprintf("Dongle LED indicator set to %s", razer.DongleLEDModeName(mode))
+		if mouse == nil {
+			return razerAppliedMsg{desc: desc}
+		}
+		return razerAppliedMsg{desc: desc, err: mouse.SetDongleLEDMode(mode)}
+	}
 }
 
 // --- F1 Sensitivity ---

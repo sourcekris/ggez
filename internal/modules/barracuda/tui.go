@@ -306,15 +306,7 @@ func (t *TUI) Update(msg tea.Msg) (peripheral.TUIModule, tea.Cmd) {
 		return t, nil
 
 	case tea.MouseMsg:
-		if t.tab == tabBarracudaEQ {
-			switch msg.Button {
-			case tea.MouseButtonWheelUp:
-				t.nudgeBand(1)
-			case tea.MouseButtonWheelDown:
-				t.nudgeBand(-1)
-			}
-		}
-		return t, nil
+		return t.handleMouse(msg)
 
 	case tea.KeyMsg:
 		if t.confirmPowerOff {
@@ -328,6 +320,167 @@ func (t *TUI) Update(msg tea.Msg) (peripheral.TUIModule, tea.Cmd) {
 		}
 	}
 	return t, nil
+}
+
+func (t *TUI) handleMouse(msg tea.MouseMsg) (peripheral.TUIModule, tea.Cmd) {
+	if msg.Button == tea.MouseButtonWheelUp {
+		if t.tab == tabBarracudaEQ {
+			t.nudgeBand(1)
+		}
+		return t, nil
+	}
+	if msg.Button == tea.MouseButtonWheelDown {
+		if t.tab == tabBarracudaEQ {
+			t.nudgeBand(-1)
+		}
+		return t, nil
+	}
+	isPress := msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft
+	isRight := msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonRight
+	isDrag := msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonLeft
+	if !isPress && !isRight && !isDrag {
+		return t, nil
+	}
+
+	switch t.tab {
+	case tabBarracudaEQ:
+		// Line 0: clicking "(unsaved — Enter to apply)" saves Custom EQ immediately.
+		if isPress && msg.Y == 0 && t.eqDirty && msg.X >= 18 {
+			return t.applyCustomEQ()
+		}
+		// Line 2: Preset chips starting at x=10 ("  Preset: ").
+		if isPress && msg.Y == 2 && msg.X >= 10 {
+			x := 10
+			for i, p := range barracuda.AllEQPresets {
+				w := len(fmt.Sprintf("[%d] %s", i+1, p.String())) + 2
+				if msg.X >= x && msg.X < x+w {
+					return t.applyPreset(p)
+				}
+				x += w + 1
+			}
+		}
+		// Lines 4..14: 10-band vertical EQ graphic (+5 down to -5), axis width=6, col width=6.
+		if msg.Y >= 4 && msg.Y <= 14 && msg.X >= 6 {
+			band := (msg.X - 6) / 6
+			if band >= 0 && band < barracuda.EQBandCount {
+				t.bandCursor = band
+				if isRight {
+					t.customEQ[band] = 0
+				} else {
+					lvl := int8(barracuda.EQMaxGain - (msg.Y - 4))
+					t.customEQ[band] = lvl
+				}
+				t.eqDirty = t.customEQ != t.savedCustom
+				return t, nil
+			}
+		}
+		// Lines 16..17: frequency labels / numeric values row.
+		if (isPress || isRight) && (msg.Y == 16 || msg.Y == 17) && msg.X >= 6 {
+			band := (msg.X - 6) / 6
+			if band >= 0 && band < barracuda.EQBandCount {
+				t.bandCursor = band
+				if isRight {
+					t.customEQ[band] = 0
+					t.eqDirty = t.customEQ != t.savedCustom
+				}
+			}
+		}
+
+	case tabBarracudaPower:
+		if !isPress && !isRight {
+			return t, nil
+		}
+		// Line 2: Auto Standby chips starting at x=22 ("  ▸ Auto Standby      ").
+		if msg.Y == 2 {
+			t.powerCursor = powerRowStandby
+			if msg.X >= 22 {
+				x := 22
+				for _, m := range barracuda.ValidStandbyMinutes {
+					tag := fmt.Sprintf("%dm", m)
+					if m == 0 {
+						tag = "Never"
+					}
+					w := len(tag) + 2
+					if msg.X >= x && msg.X < x+w {
+						return t.setStandbyDirect(m)
+					}
+					x += w + 1
+				}
+			}
+			return t, nil
+		}
+		// Line 5: Do Not Disturb chips ([Off] at 22..26, [On] at 28..31).
+		if msg.Y == 5 {
+			t.powerCursor = powerRowDND
+			if msg.X >= 22 && msg.X < 27 {
+				return t.setDNDDirect(false)
+			}
+			if msg.X >= 28 && msg.X < 32 {
+				return t.setDNDDirect(true)
+			}
+			return t.setDNDDirect(!t.dnd)
+		}
+		// Line 8: Headset Power button / confirmation banner.
+		if msg.Y == 8 {
+			t.powerCursor = powerRowPowerOff
+			if !t.confirmPowerOff && msg.X >= 22 {
+				t.confirmPowerOff = true
+				t.errLine = ""
+				t.statusLine = "Click [y] Yes (or press y) to power off headset, or Cancel/Esc"
+				return t, nil
+			}
+			if t.confirmPowerOff && msg.X >= 22 {
+				// " Confirm power off? [y] Yes  [Esc/n] Cancel " starts at x=22.
+				if msg.X >= 42 && msg.X < 50 {
+					return t.updateConfirmPowerOff(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+				}
+				if msg.X >= 50 {
+					return t.updateConfirmPowerOff(tea.KeyMsg{Type: tea.KeyEsc})
+				}
+			}
+		}
+	}
+	return t, nil
+}
+
+func (t *TUI) setStandbyDirect(next uint8) (peripheral.TUIModule, tea.Cmd) {
+	if next == t.standbyMin {
+		return t, nil
+	}
+	hs := t.hs
+	return t, func() tea.Msg {
+		desc := fmt.Sprintf("Auto standby set to %s", barracuda.FormatStandby(next))
+		cp := next
+		if hs == nil {
+			return barracudaAppliedMsg{desc: desc, standbyMin: &cp}
+		}
+		if err := hs.SetStandby(next); err != nil {
+			return barracudaAppliedMsg{err: err}
+		}
+		return barracudaAppliedMsg{desc: desc, standbyMin: &cp}
+	}
+}
+
+func (t *TUI) setDNDDirect(next bool) (peripheral.TUIModule, tea.Cmd) {
+	if next == t.dnd {
+		return t, nil
+	}
+	hs := t.hs
+	return t, func() tea.Msg {
+		lbl := "Off"
+		if next {
+			lbl = "On"
+		}
+		desc := fmt.Sprintf("Do Not Disturb set to %s", lbl)
+		cp := next
+		if hs == nil {
+			return barracudaAppliedMsg{desc: desc, dnd: &cp}
+		}
+		if err := hs.SetDND(next); err != nil {
+			return barracudaAppliedMsg{err: err}
+		}
+		return barracudaAppliedMsg{desc: desc, dnd: &cp}
+	}
 }
 
 func (t *TUI) nudgeBand(delta int8) {

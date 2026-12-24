@@ -305,15 +305,7 @@ func (t *TUI) Update(msg tea.Msg) (peripheral.TUIModule, tea.Cmd) {
 		return t, nil
 
 	case tea.MouseMsg:
-		if t.tab == tabLogiPointer && t.snap.DPICaps.Supported {
-			switch msg.Button {
-			case tea.MouseButtonWheelUp:
-				return t.applyDPI(t.snap.DPICaps.NextStep(t.dpi, 1))
-			case tea.MouseButtonWheelDown:
-				return t.applyDPI(t.snap.DPICaps.NextStep(t.dpi, -1))
-			}
-		}
-		return t, nil
+		return t.handleMouse(msg)
 
 	case tea.KeyMsg:
 		if t.editingName {
@@ -324,6 +316,84 @@ func (t *TUI) Update(msg tea.Msg) (peripheral.TUIModule, tea.Cmd) {
 			return t.updatePointerKey(msg)
 		case tabLogiButtons:
 			return t.updateButtonsKey(msg)
+		}
+	}
+	return t, nil
+}
+
+func (t *TUI) handleMouse(msg tea.MouseMsg) (peripheral.TUIModule, tea.Cmd) {
+	if t.tab == tabLogiPointer && t.snap.DPICaps.Supported {
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			return t.applyDPI(t.snap.DPICaps.NextStep(t.dpi, 1))
+		case tea.MouseButtonWheelDown:
+			return t.applyDPI(t.snap.DPICaps.NextStep(t.dpi, -1))
+		}
+	}
+	isPress := msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft
+	isRight := msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonRight
+	isDrag := msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonLeft
+	if !isPress && !isRight && !isDrag {
+		return t, nil
+	}
+
+	switch t.tab {
+	case tabLogiPointer:
+		if t.editingName {
+			return t, nil
+		}
+		y := 2
+		if t.snap.DPICaps.Supported {
+			// Line 2: "  ▸ Sensor DPI  [" -> bar starts at x=17, width=30 (x in 17..46).
+			if msg.Y == y && (isPress || isDrag) && msg.X >= 17 && msg.X < 47 {
+				caps := t.snap.DPICaps
+				frac := float64(msg.X-17) / 29.0
+				raw := int(caps.Min) + int(frac*float64(caps.Max-caps.Min)+0.5)
+				return t.applyDPI(caps.ClampAndSnap(uint16(raw)))
+			}
+			y += 2
+			if t.snap.DPICaps.Step > 0 {
+				y++ // range subtitle line
+			}
+			if len(t.presets) > 0 {
+				// Preset chips row: "  Presets: " = 11 cols.
+				if isPress && msg.Y == y && msg.X >= 11 {
+					x := 11
+					for i, v := range t.presets {
+						w := len(fmt.Sprintf("[%d] %d", i+1, v)) + 2
+						if msg.X >= x && msg.X < x+w {
+							return t.applyDPI(v)
+						}
+						x += w + 1
+					}
+				}
+				y += 2
+			}
+		}
+		if t.wheel.Supported {
+			if isPress && msg.Y == y {
+				return t.updatePointerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+			}
+			y += 2
+		}
+		if t.snap.CanFriendlyName && isPress && msg.Y == y {
+			return t.updatePointerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+		}
+
+	case tabLogiButtons:
+		if !isPress && !isRight {
+			return t, nil
+		}
+		idx := msg.Y - 2
+		if idx >= 0 && idx < len(t.controls) {
+			wasSel := t.btnCursor == idx
+			t.btnCursor = idx
+			if isRight {
+				return t.cycleButtonTarget(-1)
+			}
+			if wasSel || msg.X >= 20 {
+				return t.cycleButtonTarget(1)
+			}
 		}
 	}
 	return t, nil

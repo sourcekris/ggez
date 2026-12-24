@@ -92,12 +92,7 @@ func (h Host) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h, nil
 
 	case tea.MouseMsg:
-		if h.onOverview || h.showHelp {
-			return h, nil
-		}
-		updated, cmd := h.mods[h.activeDev].Update(msg)
-		h.mods[h.activeDev] = updated
-		return h, cmd
+		return h.handleMouse(msg)
 
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
@@ -359,32 +354,11 @@ func (h Host) renderOverview(b *strings.Builder) {
 
 	// Multi-device selector bar when 2+ peripherals are attached (wraps cleanly at 78 cols).
 	if len(h.mods) > 1 {
-		prefix := "  " + styleTitle.Render("Devices") + " " + styleDim.Render("[d / F9]:") + " "
-		cont := "                    "
-		line := prefix
-		lineW := lipgloss.Width(prefix)
-		for i, dev := range h.mods {
-			var chip string
-			if i == h.activeDev {
-				chip = styleChipActive.Render(dev.DisplayName())
-			} else {
-				chip = styleChip.Render(dev.DisplayName())
-			}
-			cw := lipgloss.Width(chip)
-			if lineW > lipgloss.Width(prefix) && lineW+2+cw > 80 {
-				b.WriteString(line + "\n")
-				line = cont + chip
-				lineW = len(cont) + cw
-			} else {
-				if lineW > lipgloss.Width(prefix) {
-					line += "  "
-					lineW += 2
-				}
-				line += chip
-				lineW += cw
-			}
+		layout := h.overviewLayout()
+		for _, ln := range layout.chipLines {
+			b.WriteString(ln + "\n")
 		}
-		b.WriteString(line + "\n\n")
+		b.WriteByte('\n')
 	}
 
 	for _, ln := range mod.OverviewLines() {
@@ -395,7 +369,7 @@ func (h Host) renderOverview(b *strings.Builder) {
 	tabs := mod.Tabs()
 	maxKey := fmt.Sprintf("1-%d, F1-F%d", len(tabs), len(tabs))
 	b.WriteString(styleTitle.Render("  Sections") + "  " +
-		styleDim.Render(fmt.Sprintf("(press %s, or ↑/↓ + Enter)", maxKey)) + "\n")
+		styleDim.Render(fmt.Sprintf("(press %s, click, or ↑/↓ + Enter)", maxKey)) + "\n")
 
 	for i, item := range tabs {
 		cursor := "  "
@@ -422,6 +396,157 @@ func (h Host) renderOverview(b *strings.Builder) {
 	default:
 		b.WriteString(styleMeta.Render("  Live changes apply immediately; save permanently to flash in F4 Profiles.") + "\n")
 	}
+}
+
+// Host outer layout constants matching styleSidebar (Width 24 + 2 border = 26),
+// 1-col spacer, and styleBox (1 left border + 2 left padding = 3; 1 top border = 1).
+const (
+	hostSidebarOuterW = 26
+	hostMainCardX     = 27
+	hostMainContentX  = 30
+	hostMainContentY  = 1
+)
+
+type hitRect struct {
+	y, x0, x1 int
+	index     int
+}
+
+type overviewGeometry struct {
+	chipLines     []string
+	chipHits      []hitRect
+	sectionStartY int
+}
+
+func (h Host) overviewLayout() overviewGeometry {
+	var g overviewGeometry
+	y := 2 // line 0 = heading, line 1 = blank
+	if len(h.mods) > 1 {
+		prefix := "  " + styleTitle.Render("Devices") + " " + styleDim.Render("[d / F9]:") + " "
+		cont := "                    "
+		prefixW := lipgloss.Width(prefix)
+		line := prefix
+		lineW := prefixW
+		for i, dev := range h.mods {
+			var chip string
+			if i == h.activeDev {
+				chip = styleChipActive.Render(dev.DisplayName())
+			} else {
+				chip = styleChip.Render(dev.DisplayName())
+			}
+			cw := lipgloss.Width(chip)
+			if lineW > prefixW && lineW+2+cw > 80 {
+				g.chipLines = append(g.chipLines, line)
+				y++
+				line = cont + chip
+				g.chipHits = append(g.chipHits, hitRect{y: y, x0: len(cont), x1: len(cont) + cw, index: i})
+				lineW = len(cont) + cw
+			} else {
+				if lineW > prefixW {
+					line += "  "
+					lineW += 2
+				}
+				g.chipHits = append(g.chipHits, hitRect{y: y, x0: lineW, x1: lineW + cw, index: i})
+				line += chip
+				lineW += cw
+			}
+		}
+		g.chipLines = append(g.chipLines, line)
+		y += 2 // last chip line + blank line
+	}
+	y += len(h.active().OverviewLines()) + 1 // overview lines + blank line
+	y++                                      // "Sections" header line
+	g.sectionStartY = y
+	return g
+}
+
+func (h Host) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	isClick := msg.Action == tea.MouseActionPress &&
+		(msg.Button == tea.MouseButtonLeft || msg.Button == tea.MouseButtonRight)
+	isDrag := msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonLeft
+	isWheel := msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown
+
+	// 1. Sidebar clicks (x in 0..25).
+	if isClick && msg.X >= 0 && msg.X < hostSidebarOuterW {
+		if len(h.mods) > 1 && (msg.Y == 4 || msg.Y == 6) {
+			delta := 1
+			if msg.Button == tea.MouseButtonRight {
+				delta = -1
+			}
+			return h.switchDevice(delta)
+		}
+		navStartY := 7
+		if len(h.mods) > 1 {
+			navStartY = 8
+		}
+		if msg.Y == navStartY {
+			h.showHelp = false
+			h.onOverview = true
+			return h, nil
+		}
+		tabs := h.active().Tabs()
+		tabIdx := msg.Y - (navStartY + 1)
+		if tabIdx >= 0 && tabIdx < len(tabs) {
+			return h.openModuleTab(tabIdx)
+		}
+		return h, nil
+	}
+
+	// 2. Help overlay: click inside main card closes help.
+	if h.showHelp {
+		if isClick && msg.X >= hostMainCardX {
+			h.showHelp = false
+		}
+		return h, nil
+	}
+
+	// 3. Bottom hint bar: clicking on the last row near "h help" toggles help.
+	if isClick && h.height > 0 && msg.Y == h.height-1 {
+		if msg.X >= 40 {
+			h.showHelp = !h.showHelp
+		}
+		return h, nil
+	}
+
+	// 4. Translate to main-card content-relative coordinates.
+	if msg.X < hostMainCardX {
+		return h, nil
+	}
+	rel := msg
+	rel.X = msg.X - hostMainContentX
+	rel.Y = msg.Y - hostMainContentY
+
+	// 5. Overview clicks (device chips & section menu rows).
+	if h.onOverview {
+		if !isClick {
+			return h, nil
+		}
+		geo := h.overviewLayout()
+		for _, box := range geo.chipHits {
+			if rel.Y == box.y && rel.X >= box.x0 && rel.X < box.x1 {
+				if box.index != h.activeDev {
+					h.activeDev = box.index
+					h.overviewCursor = 0
+				}
+				return h, nil
+			}
+		}
+		tabs := h.active().Tabs()
+		secIdx := rel.Y - geo.sectionStartY
+		if secIdx >= 0 && secIdx < len(tabs) {
+			h.overviewCursor = secIdx
+			return h.openModuleTab(secIdx)
+		}
+		return h, nil
+	}
+
+	// 6. Active peripheral tab: forward translated mouse events (clicks, drags, wheel).
+	if isClick || isDrag || isWheel {
+		updated, cmd := h.mods[h.activeDev].Update(rel)
+		h.mods[h.activeDev] = updated
+		return h, cmd
+	}
+	return h, nil
 }
 
 func (h Host) renderHelp(b *strings.Builder) {

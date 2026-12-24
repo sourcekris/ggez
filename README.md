@@ -53,9 +53,9 @@ go build -trimpath -ldflags="-s -w" -o ggez.exe ./cmd/ggez
 ### Multi-Device TUI & Discovery
 
 ```powershell
-# Launch the unified multi-device Bubble Tea TUI
-#   d / F9      switch between connected peripherals
-#   Tab / F1-F6 switch pages for the active peripheral
+# Launch the unified multi-device Bubble Tea TUI (keyboard + full mouse click/drag)
+#   d / F9      switch between connected peripherals (or click sidebar/chips)
+#   Tab / F1-F6 switch pages for the active peripheral (or click sidebar/sections)
 #   h or ?      open contextual help on any page
 #   Esc         return to Overview
 .\ggez.exe
