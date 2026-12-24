@@ -23,6 +23,7 @@ type Host struct {
 	version        string
 	width          int
 	height         int
+	load           loadingState
 }
 
 // NewHost initializes a multi-peripheral TUI Host.
@@ -57,6 +58,13 @@ func (h Host) active() peripheral.TUIModule {
 }
 
 func (h Host) Init() tea.Cmd {
+	if h.load.active {
+		return tea.Batch(loadingTickCmd(), waitDiscoveryCmd(h.load.updates))
+	}
+	return h.initModulesCmd()
+}
+
+func (h Host) initModulesCmd() tea.Cmd {
 	var cmds []tea.Cmd
 	for _, mod := range h.mods {
 		if c := mod.Init(); c != nil {
@@ -67,6 +75,9 @@ func (h Host) Init() tea.Cmd {
 }
 
 func (h Host) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if h.load.active {
+		return h.updateLoading(msg)
+	}
 	if len(h.mods) == 0 {
 		if k, ok := msg.(tea.KeyMsg); ok && (k.String() == "q" || k.String() == "ctrl+c") {
 			return h, tea.Quit
@@ -458,6 +469,9 @@ func (h Host) renderHelp(b *strings.Builder) {
 }
 
 func (h Host) View() string {
+	if h.load.active {
+		return h.renderLoading()
+	}
 	if len(h.mods) == 0 {
 		return "No supported peripherals connected. Press q to quit.\n"
 	}

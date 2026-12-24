@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sourcekris/ggez/internal/apex"
@@ -27,7 +28,7 @@ import (
 	"github.com/sourcekris/ggez/internal/tui"
 )
 
-var version = "0.8.3"
+var version = "0.9.0"
 
 func init() {
 	apexpro.CLIRunner = runApexCLI
@@ -158,55 +159,221 @@ func runDevices() error {
 
 func runTUI(args []string) error {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
-	prefer := fs.String("device", "", "preferred peripheral module or alias to focus first (e.g. apex, mouse, razer)")
+	prefer := fs.String("device", "", "preferred peripheral module or alias to focus first (e.g. apex, mouse, razer, logi, headset)")
 	if err := fs.Parse(reorderFlags(args, nil)); err != nil {
 		return err
 	}
+	wantPrefer := strings.TrimSpace(*prefer)
 
-	detected, err := peripheral.Discover()
-	if err != nil {
-		return err
-	}
-	if len(detected) == 0 {
-		return fmt.Errorf("no supported USB peripherals found (run `ggez devices` to see registered modules)")
-	}
-
-	// If --device was specified, move matching peripheral(s) to the front.
-	if want := strings.TrimSpace(*prefer); want != "" {
-		wantMod, ok := peripheral.Lookup(want)
-		var front, rest []peripheral.Detected
-		for _, d := range detected {
-			if (ok && d.Module.ID() == wantMod.ID()) || strings.Contains(strings.ToLower(d.Name), strings.ToLower(want)) {
-				front = append(front, d)
-			} else {
-				rest = append(rest, d)
-			}
-		}
-		detected = append(front, rest...)
-	}
-
-	var openDevs []peripheral.Device
-	var tuiMods []peripheral.TUIModule
-	var openErrs []string
-	for _, det := range detected {
-		dev, err := det.Module.Open(det)
-		if err != nil {
-			openErrs = append(openErrs, fmt.Sprintf("%s: %v", det.Name, err))
-			continue
-		}
-		openDevs = append(openDevs, dev)
-		tuiMods = append(tuiMods, dev.NewTUI())
-	}
+	var (
+		devMu    sync.Mutex
+		openDevs []peripheral.Device
+		cleaned  bool
+	)
 	defer func() {
-		for _, d := range openDevs {
+		devMu.Lock()
+		cleaned = true
+		devs := openDevs
+		openDevs = nil
+		devMu.Unlock()
+		for _, d := range devs {
 			_ = d.Close()
 		}
 	}()
 
-	if len(tuiMods) == 0 {
-		return fmt.Errorf("failed to open any detected peripheral: %s", strings.Join(openErrs, "; "))
-	}
-	return tui.RunHost(tuiMods, version)
+	return tui.RunLoadingHost(version, func(emit func(tui.DiscoveryUpdate), stop <-chan struct{}) {
+		cancelled := func() bool {
+			select {
+			case <-stop:
+				return true
+			default:
+				return false
+			}
+		}
+
+		emit(tui.DiscoveryUpdate{
+			Stage:   tui.StageScanning,
+			Message: "Scanning USB HID bus & wireless receivers...",
+		})
+
+		allHID, err := hid.Enumerate(0, 0)
+		if err != nil {
+			emit(tui.DiscoveryUpdate{Stage: tui.StageDone, Err: fmt.Errorf("enumerate USB HID devices: %w", err)})
+			return
+		}
+		if cancelled() {
+			return
+		}
+
+		// Probe every registered peripheral module in parallel while preserving
+		// deterministic registry order (keyboards, mice, headsets).
+		mods := peripheral.Modules()
+		perMod := make([][]peripheral.Detected, len(mods))
+		var probeWG sync.WaitGroup
+		for i, m := range mods {
+			probeWG.Add(1)
+			go func(idx int, mod peripheral.Module) {
+				defer probeWG.Done()
+				dets, err := mod.Probe(allHID)
+				if err != nil || len(dets) == 0 {
+					return
+				}
+				for j := range dets {
+					if dets[j].Module == nil {
+						dets[j].Module = mod
+					}
+					if dets[j].Kind == "" {
+						dets[j].Kind = mod.Kind()
+					}
+					if dets[j].Vendor == "" {
+						dets[j].Vendor = mod.Vendor()
+					}
+				}
+				perMod[idx] = dets
+			}(i, m)
+		}
+		probeWG.Wait()
+		if cancelled() {
+			return
+		}
+
+		var detected []peripheral.Detected
+		for _, list := range perMod {
+			detected = append(detected, list...)
+		}
+		if len(detected) == 0 {
+			emit(tui.DiscoveryUpdate{
+				Stage: tui.StageDone,
+				Err:   fmt.Errorf("no supported USB peripherals found (run `ggez devices` to see registered modules)"),
+			})
+			return
+		}
+
+		// If --device was specified, move matching peripheral(s) to the front.
+		if wantPrefer != "" {
+			wantMod, ok := peripheral.Lookup(wantPrefer)
+			var front, rest []peripheral.Detected
+			for _, d := range detected {
+				if (ok && d.Module.ID() == wantMod.ID()) || strings.Contains(strings.ToLower(d.Name), strings.ToLower(wantPrefer)) {
+					front = append(front, d)
+				} else {
+					rest = append(rest, d)
+				}
+			}
+			detected = append(front, rest...)
+		}
+
+		items := make([]tui.LoadingDeviceItem, len(detected))
+		for i, d := range detected {
+			items[i] = tui.LoadingDeviceItem{
+				Name:   d.Name,
+				Kind:   d.Kind,
+				Detail: "Connecting...",
+				State:  tui.ItemPending,
+			}
+		}
+		emit(tui.DiscoveryUpdate{
+			Stage:   tui.StageDetected,
+			Message: fmt.Sprintf("Connecting to %d detected peripheral(s)...", len(detected)),
+			Items:   items,
+		})
+
+		// Group indices by module ID so distinct peripheral modules open in parallel
+		// while devices sharing a single receiver/module open serially without contention.
+		type modJob struct {
+			indices []int
+		}
+		jobMap := make(map[string]*modJob)
+		var jobs []*modJob
+		for i, d := range detected {
+			id := d.Module.ID()
+			j, ok := jobMap[id]
+			if !ok {
+				j = &modJob{}
+				jobMap[id] = j
+				jobs = append(jobs, j)
+			}
+			j.indices = append(j.indices, i)
+		}
+
+		openedMods := make([]peripheral.TUIModule, len(detected))
+		openErrs := make([]string, len(detected))
+		var openWG sync.WaitGroup
+		for _, job := range jobs {
+			openWG.Add(1)
+			go func(indices []int) {
+				defer openWG.Done()
+				for _, idx := range indices {
+					if cancelled() {
+						return
+					}
+					det := detected[idx]
+					emit(tui.DiscoveryUpdate{
+						Stage:  tui.StageDeviceOpening,
+						Index:  idx,
+						Detail: det.Transport,
+					})
+					dev, err := det.Module.Open(det)
+					if err != nil {
+						openErrs[idx] = fmt.Sprintf("%s: %v", det.Name, err)
+						emit(tui.DiscoveryUpdate{
+							Stage:  tui.StageDeviceFailed,
+							Index:  idx,
+							Detail: err.Error(),
+						})
+						continue
+					}
+
+					devMu.Lock()
+					if cleaned {
+						devMu.Unlock()
+						_ = dev.Close()
+						return
+					}
+					openDevs = append(openDevs, dev)
+					devMu.Unlock()
+
+					info := dev.Info()
+					detail := info.Transport
+					if info.Firmware != "" {
+						detail = "FW " + info.Firmware + " • " + detail
+					}
+					openedMods[idx] = dev.NewTUI()
+					emit(tui.DiscoveryUpdate{
+						Stage:  tui.StageDeviceReady,
+						Index:  idx,
+						Name:   info.Name,
+						Detail: detail,
+					})
+				}
+			}(job.indices)
+		}
+		openWG.Wait()
+		if cancelled() {
+			return
+		}
+
+		var tuiMods []peripheral.TUIModule
+		var errs []string
+		for i := range detected {
+			if openedMods[i] != nil {
+				tuiMods = append(tuiMods, openedMods[i])
+			} else if openErrs[i] != "" {
+				errs = append(errs, openErrs[i])
+			}
+		}
+		if len(tuiMods) == 0 {
+			emit(tui.DiscoveryUpdate{
+				Stage: tui.StageDone,
+				Err:   fmt.Errorf("failed to open any detected peripheral: %s", strings.Join(errs, "; ")),
+			})
+			return
+		}
+		emit(tui.DiscoveryUpdate{
+			Stage: tui.StageDone,
+			Mods:  tuiMods,
+		})
+	})
 }
 
 func runInfo() error {

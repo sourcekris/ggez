@@ -99,11 +99,11 @@ func TestMultiDeviceHostAndLayoutBounds(t *testing.T) {
 		StandbyMin:     15,
 	})
 
-	h := tui.NewHost([]peripheral.TUIModule{kbMod, mouseMod, mouseWiredMod, logiMod, headsetMod}, "0.8.3")
+	h := tui.NewHost([]peripheral.TUIModule{kbMod, mouseMod, mouseWiredMod, logiMod, headsetMod}, "0.9.0")
 
 	// Landing view must be Overview showing version and all 5 devices.
 	v := h.View()
-	if !strings.Contains(v, "v0.8.3") || !strings.Contains(v, "Apex Pro TKL Gen 3") || !strings.Contains(v, "DeathAdder V3 Pro") || !strings.Contains(v, "Signature M650 L") || !strings.Contains(v, "Barracuda X") {
+	if !strings.Contains(v, "v0.9.0") || !strings.Contains(v, "Apex Pro TKL Gen 3") || !strings.Contains(v, "DeathAdder V3 Pro") || !strings.Contains(v, "Signature M650 L") || !strings.Contains(v, "Barracuda X") {
 		t.Fatalf("Overview missing expected 5-device header:\n%s", v)
 	}
 
@@ -165,5 +165,72 @@ func TestMultiDeviceHostAndLayoutBounds(t *testing.T) {
 		if gotH := len(strings.Split(sized.View(), "\n")); gotH != sz.h {
 			t.Errorf("size %dx%d rendered %d rows, want %d", sz.w, sz.h, gotH, sz.h)
 		}
+	}
+}
+
+func TestLoadingSplashAndTransition(t *testing.T) {
+	ch := make(chan tui.DiscoveryUpdate, 6)
+	kbMod := tui.NewApexModule(nil, apex.Status{Firmware: "1.19.7", LayoutName: "US (ANSI)"}, nil, "")
+	ch <- tui.DiscoveryUpdate{
+		Stage: tui.StageDetected,
+		Items: []tui.LoadingDeviceItem{
+			{Name: "SteelSeries Apex Pro TKL Gen 3", Kind: peripheral.KindKeyboard, State: tui.ItemOpening, Detail: "USB Wired"},
+			{Name: "Razer Barracuda X (2022)", Kind: peripheral.KindHeadset, State: tui.ItemReady, Detail: "FW 1.7.0.0 • 2.4 GHz"},
+		},
+	}
+	ch <- tui.DiscoveryUpdate{Stage: tui.StageDeviceReady, Index: 0, Detail: "FW 1.19.7 • USB Wired"}
+	ch <- tui.DiscoveryUpdate{Stage: tui.StageDone, Mods: []peripheral.TUIModule{kbMod}}
+	close(ch)
+
+	h := tui.NewLoadingHost("0.9.0", ch)
+	next, _ := h.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	h = next.(tui.Host)
+
+	// Frame 0: scanning splash with comet bar, sized cleanly to 120x30.
+	v := h.View()
+	if !strings.Contains(v, "ggez") || !strings.Contains(v, "Scanning") {
+		t.Fatalf("expected scanning splash view:\n%s", v)
+	}
+	if lines := strings.Split(v, "\n"); len(lines) != 30 {
+		t.Fatalf("loading view height = %d, want 30", len(lines))
+	}
+
+	// Step through Init() batch -> StageDetected -> StageDeviceReady -> StageDone.
+	batch := h.Init()().(tea.BatchMsg)
+	if len(batch) != 2 {
+		t.Fatalf("expected 2 commands from loading Init (tick + wait), got %d", len(batch))
+	}
+	// Run tick once to verify animation advances without panic.
+	next, _ = h.Update(batch[0]())
+	h = next.(tui.Host)
+
+	// Drain waitDiscoveryCmd chain: StageDetected -> 50% progress with full untruncated name.
+	next, waitCmd := h.Update(batch[1]())
+	h = next.(tui.Host)
+	vDet := h.View()
+	if !strings.Contains(vDet, "50%") || !strings.Contains(vDet, "SteelSeries Apex Pro TKL Gen 3") {
+		t.Fatalf("expected 50%% determinate progress and full device name:\n%s", vDet)
+	}
+
+	// StageDeviceReady -> 100%
+	next, waitCmd = h.Update(waitCmd())
+	h = next.(tui.Host)
+	if !strings.Contains(h.View(), "100%") {
+		t.Fatalf("expected 100%% progress after ready update:\n%s", h.View())
+	}
+
+	// StageDone -> transitions seamlessly to Overview.
+	next, _ = h.Update(waitCmd())
+	h = next.(tui.Host)
+	finalView := h.View()
+	if !strings.Contains(finalView, "Welcome to ggez") || !strings.Contains(finalView, "Apex Pro TKL Gen 3") {
+		t.Fatalf("expected seamless transition to Overview after StageDone:\n%s", finalView)
+	}
+
+	// Verify 'q' cancels cleanly during loading.
+	hCancel := tui.NewLoadingHost("0.9.0", make(chan tui.DiscoveryUpdate))
+	_, quitCmd := hCancel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	if quitCmd == nil {
+		t.Fatalf("expected tea.Quit when pressing q during loading")
 	}
 }
